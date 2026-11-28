@@ -8709,6 +8709,8 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       if (isAdultForHero(s)) { seen.add(s.id); continue; }
       if (isLQ(s)) continue;
       if (vodHero && !strictHero && looksLikeRelease(s.name)) continue;
+      // Kid profiles: only kid-safe titles take a category slot (rankHero would drop the rest).
+      if (strictHero && allowedKidCerts !== null && !isKidSafe({ us_cert: effCert(tmdbFor(s.id)) || null })) continue;
       if (strictHero && !heroEligibleMemo(`${mode}:${s.id}`, s, tmdbFor(s.id))) {
         const lk = titleKey || (s.tmdb_id ? `t${s.tmdb_id}` : `i${s.id}`);
         if (tookLoose < 5 && heroLoose.length < 200 && !looseSeen.has(lk) && !looksLikeRelease(s.name)) {
@@ -11249,7 +11251,7 @@ async function lazyFillLogo(key, entry) {
   }
 }
 // Hero logo warm-up queue (/api/home): candidates whose logo was never looked
-// up, filled one at a time through the same lazy gate (one TMDB call per
+// up, filled one at a time (700 ms apart) through the same lazy gate (one TMDB call per
 // 300 ms globally, per-id cooldown after a failure). At most 48 queued; a key a
 // busy gate skipped is simply offered again by the next /api/home.
 const heroLogoWarm = { queue: [], queued: new Set(), running: false };
@@ -11270,7 +11272,8 @@ function warmHeroLogos(keys) {
         heroLogoWarm.queued.delete(key);
         const e = tmdbCache[key];
         if (!e || !logoUnchecked(e) || logoGate.blocked(logoFillId(key, e))) continue;
-        await new Promise((r) => setTimeout(r, 350));
+        // 2x the gate's gap, so a title someone opens (/api/poster) still gets a turn.
+        await new Promise((r) => setTimeout(r, 700));
         const out = await lazyFillLogo(key, e).catch(() => "fail");
         // TMDB down: drop the rest; a later /api/home offers them again.
         if (out === "fail" && ++fails >= 5) { heroLogoWarm.queue.length = 0; heroLogoWarm.queued.clear(); break; }
