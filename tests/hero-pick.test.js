@@ -18,7 +18,7 @@ test("ordinary titles pass the name check", () => {
     "Mano Aur Mani Ki Love Story (2024)", "Hostellers (2026) (Punjabi)",
     "Harry Potter and the Deathly Hallows - Part 2 - 2011", "Mission: Impossible - Dead Reckoning - Part One (2023)",
     "Spider-Man: Across the Spider-Verse - 2023 - Animation", "Jurassic World - Fallen Kingdom - 2018 - Hindi Dubbed",
-    "LSD - Love, Scandal and Doctors", "Hunter - Tootega Nahi, Todega (Hindi)", "JSK - Janaki V vs State of Kerala (2025) (Hindi, Kannada)",
+    "Oppenheimer (2023) (Full HD)", "Pathaan (FULL HD)", "LSD - Love, Scandal and Doctors", "Hunter - Tootega Nahi, Todega (Hindi)", "JSK - Janaki V vs State of Kerala (2025) (Hindi, Kannada)",
     "L.A. Confidential (1997)", "E.T. the Extra-Terrestrial", "Se7en (1995)",
   ]) assert.equal(looksLikeRelease(n), false, n);
 });
@@ -42,6 +42,12 @@ test("confident match needs tmdb source, id, backdrop and a title overlap", () =
   assert.equal(confidentMatch("Jolly LLB 2 (2017)", T({ tmdb_title: "Jolly LLB 2" })), true);
   assert.equal(confidentMatch("Mission Impossible Dead Reckoning", T({ tmdb_title: "Mission: Impossible - Dead Reckoning Part One" })), true);
   assert.equal(confidentMatch("1917 (2019)", T({ tmdb_title: "1917" })), true);
+  // installment numbers must agree; release years and dub tags don't count
+  assert.equal(confidentMatch("Toy Story 4 (2019)", T({ tmdb_title: "Toy Story 3" })), false);
+  assert.equal(confidentMatch("Iron Man 2", T({ tmdb_title: "Iron Man 3" })), false);
+  assert.equal(confidentMatch("Toy Story 4 (2019)", T({ tmdb_title: "Toy Story 4" })), true);
+  assert.equal(confidentMatch("Jawan - Hindi Dubbed", T({ tmdb_title: "Jawan" })), true);
+  assert.equal(confidentMatch("Animal - 2023 - Hindi", T({ tmdb_title: "Animal" })), true);
   // non-Latin scripts: compared, not waved through
   assert.equal(confidentMatch("விக்ரம்", T({ tmdb_title: "Ambili" })), false);
   assert.equal(confidentMatch("விக்ரம்", T({ tmdb_title: "Vikram", original_title: "விக்ரம்" })), true);

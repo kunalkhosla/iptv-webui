@@ -50,11 +50,15 @@ flight or cooling down after a failure, and for `x-khouch-internal` calls).
 ## Hero selection
 
 VOD heroes (`lib/hero-pick.js`) only take titles with a confident TMDB match (a
-backdrop plus >= 60% of the stream title's words in one TMDB name, or a compact
-fuzzy match; not the plausibility guard's lenient zero-overlap pass) and a sane name: no `SxxEyy` / `Ep 12` / `Episode 123`,
+backdrop plus >= 60% of the stream title's words, ignoring language / dub tags,
+in one TMDB name, or a compact fuzzy match; installment numbers must agree; not
+the plausibility guard's lenient zero-overlap pass) and a sane name: no `SxxEyy` / `Ep 12` / `Episode 123`,
 dotted or dated release names (`AEW.Dynamite.2020.09.09`), `(... Full ...)` /
 stage-drama / `|` upload names, or long names with a comma cast list after " - ". Each
 category is scanned up to 30 items for its 5. Titles TMDB has no logo for
 (`logo: null`) rank after the rest; the daily shuffle, kid-cert and adult rules
-are unchanged. Only when nothing qualifies (no TMDB data yet) does the hero fall
-back to sane-named titles. Clients' mixed Home heroes come from these lists.
+are unchanged. When nothing confident survives those filters (no TMDB data yet,
+a kid profile's certs) the hero falls back to sane-named titles (5 per category).
+Member accounts get the name check only (tmdbCache is the owner catalog's). The
+cold wait is skipped for 5 min after any logo-fetch failure or while one has
+been in flight over 1 s. Clients' mixed Home heroes come from these lists.
