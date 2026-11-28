@@ -1,0 +1,59 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { looksLikeRelease, confidentMatch, heroEligible, logoTier, rankByLogo } = require("../lib/hero-pick");
+
+test("episode / release / upload names are not hero material", () => {
+  for (const n of [
+    "Indian Idol 12.S12E01", "AEW.Dynamite.2020.09.09", "Show S01 E05", "Kumkum Bhagya Ep 1234", "Anupamaa Episode 845",
+    "Dil Da Bazar (Full Drama) - Iftikhar Thakur, Nasir Chinyoti & Zafri Khan - Best Pakistani Comedy",
+    "BURGER FAMILY (Full Drama) - Naseem Vicky, Tariq Teddy - Comedy Stage Drama - Tip Top Stage Dramas",
+    "WWE Raw 2024-03-11", "Taylor Swift | The Eras Tour (2023)", "No.Mans.Land.2024", "", "   ",
+  ]) assert.equal(looksLikeRelease(n), true, n);
+});
+test("ordinary titles pass the name check", () => {
+  for (const n of [
+    "Jolly LLB (2013)", "Gremlins: Secrets of the Mogwai", "Star Wars Episode 4 A New Hope (1977)", "S.W.A.T.",
+    "Mr. & Mrs. Smith (2005)", "10x10 (2018)", "Rebel Moon - Part: Chalice of Blood - 2024", "1917 (2019)",
+    "Mano Aur Mani Ki Love Story (2024)", "Hostellers (2026) (Punjabi)",
+  ]) assert.equal(looksLikeRelease(n), false, n);
+});
+
+const T = (o) => ({ source: "tmdb", tmdb_id: 1, backdrop_path: "/b.jpg", ...o });
+test("confident match needs tmdb source, id, backdrop and a title overlap", () => {
+  assert.equal(confidentMatch("Jolly LLB (2013)", T({ tmdb_title: "Jolly LLB" })), true);
+  assert.equal(confidentMatch("Culpa Mia (2023)(4K)", T({ tmdb_title: "My Fault", original_title: "Culpa mía" })), true);
+  assert.equal(confidentMatch("Spiderman (2002)", T({ tmdb_title: "Spider-Man" })), true);
+  // wrong / lenient matches seen on prod
+  assert.equal(confidentMatch("Mozart: Rise of a Genius", T({ tmdb_title: "Ambili" })), false);
+  assert.equal(confidentMatch("Goblin", T({ tmdb_title: "Guardian: The Lonely and Great God" })), false);
+  assert.equal(confidentMatch("Goblin", T({ tmdb_title: "Guardian: The Lonely and Great God", alternative_titles: ["Goblin"] })), true);
+  assert.equal(confidentMatch("Jolly LLB", T({ tmdb_title: "Jolly LLB", backdrop_path: null })), false);
+  assert.equal(confidentMatch("Jolly LLB", { source: "no-match" }), false);
+  assert.equal(confidentMatch("Jolly LLB", undefined), false);
+  assert.equal(confidentMatch("Jolly LLB", T({ tmdb_title: "Jolly LLB", tmdb_id: null })), false);
+});
+test("heroEligible combines both", () => {
+  assert.equal(heroEligible({ name: "Jolly LLB (2013)" }, T({ tmdb_title: "Jolly LLB" })), true);
+  assert.equal(heroEligible({ name: "Jolly.LLB.2013.09.20" }, T({ tmdb_title: "Jolly LLB" })), false);
+  assert.equal(heroEligible(null, T({ tmdb_title: "x" })), false);
+});
+test("logo tiers and stable rank", () => {
+  assert.equal(logoTier(T({ logo: "/a.png" })), 0);
+  assert.equal(logoTier(T({})), 0);
+  assert.equal(logoTier(T({ logo: null })), 1);
+  assert.equal(logoTier(undefined), 0);
+  const items = ["a:none", "b:yes", "c:unk", "d:none", "e:yes"];
+  const tier = (x) => (x.endsWith(":none") ? 1 : 0);
+  assert.deepEqual(rankByLogo(items, tier), ["b:yes", "c:unk", "e:yes", "a:none", "d:none"]);
+});
+test("eligibility memo: reused for the same entry + name, recomputed when either changes", () => {
+  const { createEligibilityMemo } = require("../lib/hero-pick");
+  const f = createEligibilityMemo(2);
+  const t1 = T({ tmdb_title: "Jolly LLB" });
+  assert.equal(f("movie:1", { name: "Jolly LLB" }, t1), true);
+  assert.equal(f("movie:1", { name: "Jolly LLB" }, t1), true);
+  assert.equal(f("movie:1", { name: "Jolly.LLB.2013.09.20" }, t1), false);
+  assert.equal(f("movie:1", { name: "Jolly LLB" }, T({ tmdb_title: "Ambili" })), false);
+  assert.equal(f("movie:2", { name: "Jolly LLB" }, undefined), false);
+  assert.equal(f("movie:3", { name: "Jolly LLB" }, t1), true); // past max: cleared, still correct
+});

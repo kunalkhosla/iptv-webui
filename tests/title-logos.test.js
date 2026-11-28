@@ -74,3 +74,29 @@ test("lazy gate: global gap, one in flight per id, failure cooldown", () => {
   assert.ok(!g.tryStart("a", 2500), "cooldown");
   assert.ok(g.tryStart("a", 3001), "cooldown over");
 });
+
+test("original language sits between en and null; foreign others still excluded", () => {
+  const { logoImageLangs } = require("../lib/title-logos");
+  const logos = [L("/zh.png", "zh", 5, 600), L("/nul.png", null, 9, 900), L("/fr.png", "fr", 9, 900)];
+  assert.equal(pickLogo({ logos }, "zh"), "/zh.png");
+  assert.equal(pickLogo({ logos: [...logos, L("/en.png", "en", 1, 300)] }, "zh"), "/en.png");
+  assert.equal(pickLogo({ logos }), "/nul.png");
+  assert.equal(pickLogo({ logos: [L("/fr.png", "fr", 9, 900)] }, "zh"), null);
+  assert.equal(pickLogo({ logos }, "en"), "/nul.png");
+  const e = { original_language: "zh" };
+  applyLogo(e, { images: { logos } });
+  assert.equal(e.logo, "/zh.png");
+  assert.equal(logoImageLangs("zh"), "en,zh,null");
+  for (const v of ["en", null, undefined, "zho", "Z1"]) assert.equal(logoImageLangs(v), "en,null");
+});
+
+test("lazy gate: blocked() reports inflight / cooldown, not the global gap", () => {
+  const g = createLazyGate({ gapMs: 300, cooldownMs: 1000 });
+  assert.equal(g.blocked("a", 0), null);
+  assert.equal(g.tryStart("a", 0), true);
+  assert.equal(g.blocked("a", 10), "inflight");
+  assert.equal(g.blocked("b", 10), null);
+  g.fail("a", 20);
+  assert.equal(g.blocked("a", 500), "cooldown");
+  assert.equal(g.blocked("a", 1500), null);
+});

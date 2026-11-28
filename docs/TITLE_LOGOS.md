@@ -5,9 +5,12 @@ instead of the plain-text title on hero/detail screens.
 
 - Source: TMDB `images.logos`, fetched with the normal detail call
   (`append_to_response=...,images` + `include_image_language=en,null`), so no
-  extra request per title.
+  extra request per title. When that finds none and the title's original
+  language is not English, `logo` is left unset so the lazy fill asks again
+  with `en,<original>,null`.
 - Selection (`lib/title-logos.js` `pickLogo`): PNG only, width >= 150; English
-  first, then language-null; then highest `vote_average`, then width.
+  first, then the original language, then language-null; then highest
+  `vote_average`, then width.
 - Stored on the TMDB cache entry as `logo` (just the file_path string, e.g.
   `"/abc123.png"`; `null` = checked, none available; key absent = not yet looked up).
 - Backfill: `backfillLogos` fetches `/{movie|tv}/{id}/images` for library titles
@@ -18,7 +21,7 @@ instead of the plain-text title on hero/detail screens.
 
 - `GET /api/poster/:mode/:id` -> `logo`: `"https://image.tmdb.org/t/p/w500<file_path>"` or `null`.
 - `GET /api/home/:mode` -> each `hero[]` item gets `logo` (same URL or `null`).
-  Rail tiles do not carry it.
+  Rail tiles do not carry it. Hero items that carry a logo come first.
 
 Logos are often white or black lettering with transparency; clients should show
 them on a scrim/dark area and fall back to the text title when `logo` is null.
@@ -32,3 +35,24 @@ after a failure. A burst of poster hits therefore resolves a few titles per
 second; the rest wait for the cron backfill. Persistence is coalesced (one
 cache save per 45 s), never per fill. `disk:` entries are treated as movies
 unless stamped `tmdb_kind: "series"`.
+
+## Hero warm-up
+
+`/api/home/:mode` (movie / series / disk, owner catalog only) queues a logo
+lookup for up to 24 hero candidates whose `logo` was never resolved
+(`warmHeroLogos`: one at a time through the same lazy gate, max 48 queued), so
+the next home load carries them. When none of the 8 shown heroes has a logo yet
+it waits <= 1 s for the first one's (skipped while that title's lookup is in
+flight or cooling down after a failure, and for `x-khouch-internal` calls).
+
+## Hero selection
+
+VOD heroes (`lib/hero-pick.js`) only take titles with a confident TMDB match (a
+backdrop plus a real title-token overlap, not the plausibility guard's lenient
+zero-overlap pass) and a sane name: no `SxxEyy` / `Ep 12` / `Episode 123`,
+dotted or dated release names (`AEW.Dynamite.2020.09.09`), `(Full Drama)` /
+stage-drama / `|` upload names, or long `A - B - C` YouTube-style names. Each
+category is scanned up to 30 items for its 5. Titles TMDB has no logo for
+(`logo: null`) rank after the rest; the daily shuffle, kid-cert and adult rules
+are unchanged. Only when nothing qualifies (no TMDB data yet) does the hero fall
+back to sane-named titles. Clients' mixed Home heroes come from these lists.
