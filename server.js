@@ -600,7 +600,9 @@ const inflight = new Map();
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const { entryKind } = require("./lib/new-trailers");
-const { createLazyGate, pickLogo, logoUrl, logoBackfillCandidates, applyLogo } = require("./lib/title-logos");
+const { createLazyGate, pickLogo, logoImageLangs, logoUrl, logoBackfillCandidates, applyLogo } = require("./lib/title-logos");
+const { createEligibilityMemo, looksLikeRelease, logoTier, rankByLogo } = require("./lib/hero-pick");
+const heroEligibleMemo = createEligibilityMemo();
 const { pickTrailerKey, selectNewTrailers, backfillCandidates, applyReleaseInfo, buildTrailerKeyIndex, trailerKeyAllowed } = require("./lib/new-trailers");
 // Last good get_vod_info / get_series_info per title, for stale-if-error
 // on the detail endpoint (survives restarts, unlike `cache`).
@@ -1779,7 +1781,13 @@ function projectTmdbDetail(mode, detail, baseTitle) {
     directors,
     keywords,
     trailer_key:   trailerKey,
-    logo:          pickLogo(detail.images),
+    // The detail call asks for en,null logos only (the original language is
+    // unknown up front): with none there and a non-en original, leave `logo`
+    // unset so the lazy fill looks again including that language.
+    ...(() => {
+      const logo = pickLogo(detail.images, detail.original_language);
+      return logo || !detail.original_language || detail.original_language === "en" ? { logo } : {};
+    })(),
     reviews,
     recommendations: recIds,
     similar:       similarIds,
@@ -7205,7 +7213,7 @@ async function backfillLogos({ reason = "cron", gapMs = 300, max = 300 } = {}) {
     console.log(`[logo] backfill: ${todo.length} titles (${reason})`);
     let updated = 0, nulls = 0;
     for (const c of todo) {
-      const res = await tmdbRaw(`/${c.kind === "series" ? "tv" : "movie"}/${c.tmdbId}/images?include_image_language=en,null`);
+      const res = await tmdbRaw(`/${c.kind === "series" ? "tv" : "movie"}/${c.tmdbId}/images?include_image_language=${logoImageLangs(c.origLang)}`);
       logoBackfill.done++;
       if (res === null) {
         if (++nulls >= 20) { console.warn("[logo] TMDB failing repeatedly — stopping backfill"); break; }
@@ -8677,20 +8685,35 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   // the shuffle. Mirrors the seenTmdb pattern rails already use above.
   const seenTmdb = new Set();
   const seenTitle = new Set();
+  //
+  // VOD heroes only take real films / shows (lib/hero-pick.js): a confident
+  // TMDB match with a backdrop and a sane name (no SxxEyy / dated release /
+  // "(Full Drama)" upload strings), so each category is scanned past its junk
+  // (up to 30 items) for its 5. Only if nothing at all qualifies (no TMDB data
+  // yet) does the hero fall back to sane-named titles.
   const heroPool = [];
+  const heroLoose = [];
+  const vodHero = mode !== "live";
   for (const items of byCat.values()) {
-    for (const s of items.slice(0, 5)) {
+    let took = 0;
+    for (const s of items.slice(0, vodHero ? 30 : 5)) {
+      if (took >= 5) break;
       if (seen.has(s.id) || !s.icon) continue;
       const titleKey = dedupKeyOf(s);
       if (titleKey && seenTitle.has(titleKey)) continue;
       if (s.tmdb_id && seenTmdb.has(s.tmdb_id)) continue;
       if (isAdultForHero(s)) { seen.add(s.id); continue; }
       if (isLQ(s)) continue;
-      heroPool.push(s); seen.add(s.id);
+      if (vodHero && !heroEligibleMemo(`${mode}:${s.id}`, s, tmdbFor(s.id))) {
+        if (heroLoose.length < 200 && !looksLikeRelease(s.name)) heroLoose.push(s);
+        continue;
+      }
+      heroPool.push(s); seen.add(s.id); took++;
       if (titleKey) seenTitle.add(titleKey);
       if (s.tmdb_id) seenTmdb.add(s.tmdb_id);
     }
   }
+  if (vodHero && !heroPool.length) heroPool.push(...heroLoose);
   // Seed = today's date + active profile id + mode. Mulberry32 is
   // a small fast PRNG, deterministic from the seed.
   const daySeed = (() => {
@@ -8711,11 +8734,42 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     const j = Math.floor(rng() * (i + 1));
     [heroPool[i], heroPool[j]] = [heroPool[j], heroPool[i]];
   }
-  const hero = heroPool
+  // Titles with a logo (or not yet looked up) ahead of ones TMDB has none for;
+  // the shuffled order is kept inside each tier.
+  const heroRanked = rankByLogo(heroPool, (s) => logoTier(tmdbFor(s.id)))
     .map(heroFor)
     .filter(h => h && !HERO_ADULT_CERTS.has(h.us_cert) && !HERO_ADULT_RE.test(h.name || ""))
     .filter(isKidSafe)
-    .slice(0, 8);
+    .slice(0, 24);
+  // Shown: the first 8, those that already carry their logo first.
+  const hero = rankByLogo(heroRanked.slice(0, 8), (h) => (h.logo ? 0 : 1));
+  // Logo warm-up (owner catalog only, like the poster fill): look up the logo
+  // of the next candidates in the background so the next /api/home has them.
+  // On a fully cold hero (none of the 8 has a logo yet) wait <=1 s for the
+  // first item's, so even the first view usually shows title art.
+  let heroColdWait = null;
+  if (vodHero && TMDB_API_KEY && isOwnerAccount(req.account || currentAccount())) {
+    const unchecked = heroRanked.filter((h) => { const t = tmdbFor(h.id); return t && t.source === "tmdb" && t.tmdb_id && !("logo" in t); });
+    const first = hero[0];
+    const firstT = first && tmdbFor(first.id);
+    // No wait while that title's lookup is already running or cooling down after
+    // a failure (a TMDB outage must not slow every /api/home).
+    if (first && !first.logo && unchecked.includes(first) && !req.get("x-khouch-internal")
+        && !logoGate.blocked(logoFillId(`${mode}:${first.id}`, firstT))) {
+      const key = `${mode}:${first.id}`;
+      const deadline = Date.now() + 1000;
+      const fill = async () => {
+        // A busy gate (the warm-up queue just fired) frees within ~300 ms: retry inside the budget.
+        while (await lazyFillLogo(key, tmdbFor(first.id)) === "busy" && Date.now() < deadline - 100) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      };
+      heroColdWait = Promise.race([fill().catch(() => {}), new Promise((r) => setTimeout(r, Math.max(0, deadline - Date.now())))])
+        .then(() => { first.logo = logoUrl(tmdbFor(first.id)?.logo); });
+    }
+    // The first item too: if its wait timed out or lost the gate, the queue retries it.
+    warmHeroLogos(unchecked.map((h) => `${mode}:${h.id}`));
+  }
   // Warm the hero's trailers so its muted previews are ready (background,
   // one at a time, yields while anyone is streaming).
   if (mode !== "live" && !req.get("x-khouch-internal")) {
@@ -8803,7 +8857,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     try { collections = collectionsRailFor(req, 30); } catch (e) { console.warn(`[home] collections: ${e.message}`); }
   }
 
-  res.json({
+  const send = () => res.json({
     mode,
     ready: ix.ready,
     rails,
@@ -8811,6 +8865,8 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     chips,
     collections,
   });
+  if (heroColdWait) heroColdWait.then(send, send);
+  else send();
 });
 
 // Single-language "collection" — a dedicated browse surface for one
@@ -11132,14 +11188,20 @@ app.get("/api/subtitles/:mode(movie|series)/:id(\\d{1,12})/:lang(en|hi).vtt", as
 // so a title someone is looking at doesn't wait for the cron backfill.
 const logoGate = createLazyGate();
 let logoSaveTimer = null;
-async function lazyFillLogo(key, entry) {
-  if (!entry || entry.source !== "tmdb" || !entry.tmdb_id || "logo" in entry) return;
+// Resolves "busy" when the gate refused the start (another fill too recent or in flight).
+// Gate id ("movie:<tmdb_id>" / "series:<tmdb_id>") of a cache entry, null when not fillable.
+function logoFillId(key, entry) {
+  if (!entry || entry.source !== "tmdb" || !entry.tmdb_id) return null;
   // disk: entries are movie-shaped unless stamped tmdb_kind "series" (entryKind).
   const kind = entryKind(key, entry) || (key.startsWith("disk:") ? "movie" : null);
-  if (!kind) return;
-  const fid = `${kind}:${entry.tmdb_id}`;
-  if (!logoGate.tryStart(fid)) return;
-  const res = await tmdbRaw(`/${kind === "series" ? "tv" : "movie"}/${entry.tmdb_id}/images?include_image_language=en,null`);
+  return kind ? `${kind}:${entry.tmdb_id}` : null;
+}
+async function lazyFillLogo(key, entry) {
+  const fid = logoFillId(key, entry);
+  if (!fid || "logo" in entry) return;
+  const kind = fid.slice(0, fid.indexOf(":"));
+  if (!logoGate.tryStart(fid)) return "busy";
+  const res = await tmdbRaw(`/${kind === "series" ? "tv" : "movie"}/${entry.tmdb_id}/images?include_image_language=${logoImageLangs(entry.original_language)}`);
   if (res === null) { logoGate.fail(fid); return; }
   logoGate.done(fid);
   applyLogo(entry, { images: res });
@@ -11150,6 +11212,34 @@ async function lazyFillLogo(key, entry) {
     logoSaveTimer = setTimeout(() => { logoSaveTimer = null; scheduleTmdbCacheSave(); }, 45_000);
     logoSaveTimer.unref?.();
   }
+}
+// Hero logo warm-up queue (/api/home): candidates whose logo was never looked
+// up, filled one at a time through the same lazy gate (one TMDB call per
+// 300 ms globally, per-id cooldown after a failure). At most 48 queued; a key a
+// busy gate skipped is simply offered again by the next /api/home.
+const heroLogoWarm = { queue: [], queued: new Set(), running: false };
+function warmHeroLogos(keys) {
+  for (const key of keys) {
+    if (heroLogoWarm.queued.has(key) || heroLogoWarm.queue.length >= 48) continue;
+    heroLogoWarm.queued.add(key);
+    heroLogoWarm.queue.push(key);
+  }
+  if (heroLogoWarm.running || !heroLogoWarm.queue.length) return;
+  heroLogoWarm.running = true;
+  (async () => {
+    try {
+      while (heroLogoWarm.queue.length) {
+        const key = heroLogoWarm.queue.shift();
+        heroLogoWarm.queued.delete(key);
+        const e = tmdbCache[key];
+        if (!e || "logo" in e) continue;
+        await new Promise((r) => setTimeout(r, 350));
+        await lazyFillLogo(key, e).catch(() => {});
+      }
+    } finally {
+      heroLogoWarm.running = false;
+    }
+  })();
 }
 app.get("/api/poster/:mode(movie|series|disk)/:id", async (req, res, next) => {
   try {
