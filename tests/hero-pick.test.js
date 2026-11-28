@@ -66,7 +66,7 @@ test("confident match needs tmdb source, id, backdrop and a title overlap", () =
   for (const [n, tt] of [["Ocean's 11", "Ocean's Eleven"], ["Dune H.264", "Dune"], ["Dune DDP5.1", "Dune"], ["Dune DTS-HD MA 7.1", "Dune"],
     ["Dune UHD 10bit", "Dune"], ["Bee Movie", "Bee Movie"], ["Jawan - Hindi Movie", "Jawan"], ["Ma", "Ma"],
     ["Twelve Monkeys", "12 Monkeys"], ["Ocean's Thirteen", "Ocean's 13"], ["Rogue One", "Rogue One: A Star Wars Story"],
-    ["Ma Rainey's Black Bottom", "Ma Rainey's Black Bottom"]]) assert.equal(confidentMatch(n, T({ tmdb_title: tt })), true, n);
+    ["Ma Rainey's Black Bottom", "Ma Rainey's Black Bottom"], ["Dune DTS-HD.MA.5.1", "Dune"], ["Dune DTS-MA", "Dune"], ["II", "II"]]) assert.equal(confidentMatch(n, T({ tmdb_title: tt })), true, n);
   assert.equal(confidentMatch("Rocky 3", T({ tmdb_title: "Rocky II" })), false);
   // non-Latin scripts: compared, not waved through
   assert.equal(confidentMatch("விக்ரம்", T({ tmdb_title: "Ambili" })), false);
