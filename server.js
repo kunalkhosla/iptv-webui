@@ -8691,12 +8691,15 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   // "(Full Drama)" upload strings), so each category is scanned past its junk
   // (up to 30 items) for its 5. Only if nothing at all qualifies (no TMDB data
   // yet) does the hero fall back to sane-named titles.
+  // Member accounts: tmdbCache keys carry no account (owner catalog only), so
+  // their titles get the name check alone.
   const heroPool = [];
   const heroLoose = [];
   const looseSeen = new Set();
   const vodHero = mode !== "live";
+  const strictHero = vodHero && isOwnerAccount(req.account || currentAccount());
   for (const items of byCat.values()) {
-    let took = 0;
+    let took = 0, tookLoose = 0;
     for (const s of items.slice(0, vodHero ? 30 : 5)) {
       if (took >= 5) break;
       if (seen.has(s.id) || !s.icon) continue;
@@ -8705,9 +8708,12 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       if (s.tmdb_id && seenTmdb.has(s.tmdb_id)) continue;
       if (isAdultForHero(s)) { seen.add(s.id); continue; }
       if (isLQ(s)) continue;
-      if (vodHero && !heroEligibleMemo(`${mode}:${s.id}`, s, tmdbFor(s.id))) {
+      if (vodHero && !strictHero && looksLikeRelease(s.name)) continue;
+      if (strictHero && !heroEligibleMemo(`${mode}:${s.id}`, s, tmdbFor(s.id))) {
         const lk = titleKey || (s.tmdb_id ? `t${s.tmdb_id}` : `i${s.id}`);
-        if (heroLoose.length < 200 && !looseSeen.has(lk) && !looksLikeRelease(s.name)) { looseSeen.add(lk); heroLoose.push(s); }
+        if (tookLoose < 5 && heroLoose.length < 200 && !looseSeen.has(lk) && !looksLikeRelease(s.name)) {
+          looseSeen.add(lk); heroLoose.push(s); tookLoose++;
+        }
         continue;
       }
       heroPool.push(s); seen.add(s.id); took++;
@@ -8715,7 +8721,6 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       if (s.tmdb_id) seenTmdb.add(s.tmdb_id);
     }
   }
-  if (vodHero && !heroPool.length) heroPool.push(...heroLoose);
   // Seed = today's date + active profile id + mode. Mulberry32 is
   // a small fast PRNG, deterministic from the seed.
   const daySeed = (() => {
@@ -8738,11 +8743,21 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   }
   // Titles with a logo (or not yet looked up) ahead of ones TMDB has none for;
   // the shuffled order is kept inside each tier.
-  const heroRanked = rankByLogo(heroPool, (s) => logoTier(tmdbFor(s.id)))
+  const rankHero = (pool) => rankByLogo(pool, (s) => logoTier(tmdbFor(s.id)))
     .map(heroFor)
     .filter(h => h && !HERO_ADULT_CERTS.has(h.us_cert) && !HERO_ADULT_RE.test(h.name || ""))
     .filter(isKidSafe)
     .slice(0, 24);
+  let heroRanked = rankHero(heroPool);
+  // Nothing confident survived (no TMDB data yet, or a kid profile's certs):
+  // fall back to the sane-named titles, shuffled the same way.
+  if (!heroRanked.length && heroLoose.length) {
+    for (let i = heroLoose.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [heroLoose[i], heroLoose[j]] = [heroLoose[j], heroLoose[i]];
+    }
+    heroRanked = rankHero(heroLoose);
+  }
   // Shown: the first 8, those that already carry their logo first.
   const hero = rankByLogo(heroRanked.slice(0, 8), (h) => (h.logo ? 0 : 1));
   // Logo warm-up (owner catalog only, like the poster fill): look up the logo
@@ -8757,7 +8772,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     // No wait while that title's lookup is already running or cooling down after
     // a failure (a TMDB outage must not slow every /api/home).
     if (first && !first.logo && unchecked.includes(first) && !req.get("x-khouch-internal")
-        && !logoGate.blocked(logoFillId(`${mode}:${first.id}`, firstT))) {
+        && !logoGate.blocked(logoFillId(`${mode}:${first.id}`, firstT)) && !logoFetchStalled()) {
       const key = `${mode}:${first.id}`;
       const deadline = Date.now() + 1000;
       const fill = async () => {
@@ -11191,6 +11206,16 @@ app.get("/api/subtitles/:mode(movie|series)/:id(\\d{1,12})/:lang(en|hi).vtt", as
 // so a title someone is looking at doesn't wait for the cron backfill.
 const logoGate = createLazyGate();
 let logoSaveTimer = null;
+// Logo fetches in flight (fid -> start ms) and the last TMDB failure: the cold
+// hero wait is skipped while TMDB looks down or slow, so an outage never adds
+// a second to every /api/home.
+const logoFetching = new Map();
+let logoFailAt = 0;
+function logoFetchStalled(now = Date.now()) {
+  if (now - logoFailAt < 5 * 60_000) return true;
+  for (const t of logoFetching.values()) if (now - t > 1000) return true;
+  return false;
+}
 // Resolves "busy" when the gate refused the start (another fill too recent or in
 // flight), "fail" when TMDB did not answer.
 // Gate id ("movie:<tmdb_id>" / "series:<tmdb_id>") of a cache entry, null when not fillable.
@@ -11205,8 +11230,14 @@ async function lazyFillLogo(key, entry) {
   if (!fid || !logoUnchecked(entry)) return;
   const kind = fid.slice(0, fid.indexOf(":"));
   if (!logoGate.tryStart(fid)) return "busy";
-  const res = await tmdbRaw(`/${kind === "series" ? "tv" : "movie"}/${entry.tmdb_id}/images?include_image_language=${logoImageLangs(entry.original_language)}`);
-  if (res === null) { logoGate.fail(fid); return "fail"; }
+  logoFetching.set(fid, Date.now());
+  let res;
+  try {
+    res = await tmdbRaw(`/${kind === "series" ? "tv" : "movie"}/${entry.tmdb_id}/images?include_image_language=${logoImageLangs(entry.original_language)}`);
+  } finally {
+    logoFetching.delete(fid);
+  }
+  if (res === null) { logoGate.fail(fid); logoFailAt = Date.now(); return "fail"; }
   logoGate.done(fid);
   applyLogo(entry, { images: res });
   const raw = tmdbCache[key];
