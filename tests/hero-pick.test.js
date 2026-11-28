@@ -59,6 +59,12 @@ test("confident match needs tmdb source, id, backdrop and a title overlap", () =
   assert.equal(confidentMatch("Toy Story 4", T({ tmdb_title: "Toy Story" })), false);
   assert.equal(confidentMatch("Iron Man 3", T({ tmdb_title: "Iron Man" })), false);
   assert.equal(confidentMatch("2012 - Hindi", T({ tmdb_title: "1917" })), false);
+  for (const [n, tt] of [["300", "300: Rise of an Empire"], ["300 - Hindi Dubbed", "300: Rise of an Empire"],
+    ["Scary Movie", "Scary Stories to Tell in the Dark"], ["Bee Movie", "Bee Season"]]) {
+    assert.equal(confidentMatch(n, T({ tmdb_title: tt })), false, n);
+  }
+  for (const [n, tt] of [["Ocean's 11", "Ocean's Eleven"], ["Dune H.264", "Dune"], ["Dune DDP5.1", "Dune"], ["Dune DTS-HD MA 7.1", "Dune"],
+    ["Dune UHD 10bit", "Dune"], ["Bee Movie", "Bee Movie"]]) assert.equal(confidentMatch(n, T({ tmdb_title: tt })), true, n);
   assert.equal(confidentMatch("Rocky 3", T({ tmdb_title: "Rocky II" })), false);
   // non-Latin scripts: compared, not waved through
   assert.equal(confidentMatch("விக்ரம்", T({ tmdb_title: "Ambili" })), false);
