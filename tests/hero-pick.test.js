@@ -7,7 +7,8 @@ test("episode / release / upload names are not hero material", () => {
     "Indian Idol 12.S12E01", "AEW.Dynamite.2020.09.09", "Show S01 E05", "Kumkum Bhagya Ep 1234", "Anupamaa Episode 845",
     "Dil Da Bazar (Full Drama) - Iftikhar Thakur, Nasir Chinyoti & Zafri Khan - Best Pakistani Comedy",
     "BURGER FAMILY (Full Drama) - Naseem Vicky, Tariq Teddy - Comedy Stage Drama - Tip Top Stage Dramas",
-    "WWE Raw 2024-03-11", "Taylor Swift | The Eras Tour (2023)", "No.Mans.Land.2024", "", "   ",
+    "WWE Raw 2024-03-11", "Dhola Chadi Naa (2021 Full) - Iftikhar Thakur, Zafri Khan, Khushboo, Amanat Chan, Tariq Teddy",
+    "SOHNI MANMOHNI - 2017 IFTIKHAR TAKHUR, ZAFRI KHAN & SAIMA KHAN - FULL BRAND NEW DRAMA", "Taylor Swift | The Eras Tour (2023)", "No.Mans.Land.2024", "", "   ",
   ]) assert.equal(looksLikeRelease(n), true, n);
 });
 test("ordinary titles pass the name check", () => {
@@ -15,6 +16,10 @@ test("ordinary titles pass the name check", () => {
     "Jolly LLB (2013)", "Gremlins: Secrets of the Mogwai", "Star Wars Episode 4 A New Hope (1977)", "S.W.A.T.",
     "Mr. & Mrs. Smith (2005)", "10x10 (2018)", "Rebel Moon - Part: Chalice of Blood - 2024", "1917 (2019)",
     "Mano Aur Mani Ki Love Story (2024)", "Hostellers (2026) (Punjabi)",
+    "Harry Potter and the Deathly Hallows - Part 2 - 2011", "Mission: Impossible - Dead Reckoning - Part One (2023)",
+    "Spider-Man: Across the Spider-Verse - 2023 - Animation", "Jurassic World - Fallen Kingdom - 2018 - Hindi Dubbed",
+    "LSD - Love, Scandal and Doctors", "Hunter - Tootega Nahi, Todega (Hindi)", "JSK - Janaki V vs State of Kerala (2025) (Hindi, Kannada)",
+    "L.A. Confidential (1997)", "E.T. the Extra-Terrestrial", "Se7en (1995)",
   ]) assert.equal(looksLikeRelease(n), false, n);
 });
 
@@ -30,6 +35,16 @@ test("confident match needs tmdb source, id, backdrop and a title overlap", () =
   assert.equal(confidentMatch("Jolly LLB", T({ tmdb_title: "Jolly LLB", backdrop_path: null })), false);
   assert.equal(confidentMatch("Jolly LLB", { source: "no-match" }), false);
   assert.equal(confidentMatch("Jolly LLB", undefined), false);
+  // one shared number / common word is not enough
+  assert.equal(confidentMatch("Jolly LLB 2", T({ tmdb_title: "Housefull 2" })), false);
+  assert.equal(confidentMatch("Love Story", T({ tmdb_title: "Love Actually" })), false);
+  assert.equal(confidentMatch("Kabir Singh", T({ tmdb_title: "Singh Is Kinng" })), false);
+  assert.equal(confidentMatch("Jolly LLB 2 (2017)", T({ tmdb_title: "Jolly LLB 2" })), true);
+  assert.equal(confidentMatch("Mission Impossible Dead Reckoning", T({ tmdb_title: "Mission: Impossible - Dead Reckoning Part One" })), true);
+  assert.equal(confidentMatch("1917 (2019)", T({ tmdb_title: "1917" })), true);
+  // non-Latin scripts: compared, not waved through
+  assert.equal(confidentMatch("விக்ரம்", T({ tmdb_title: "Ambili" })), false);
+  assert.equal(confidentMatch("விக்ரம்", T({ tmdb_title: "Vikram", original_title: "விக்ரம்" })), true);
   assert.equal(confidentMatch("Jolly LLB", T({ tmdb_title: "Jolly LLB", tmdb_id: null })), false);
 });
 test("heroEligible combines both", () => {
@@ -42,6 +57,9 @@ test("logo tiers and stable rank", () => {
   assert.equal(logoTier(T({})), 0);
   assert.equal(logoTier(T({ logo: null })), 1);
   assert.equal(logoTier(undefined), 0);
+  // old en,null-only "none" for a non-English title: can still get one
+  assert.equal(logoTier(T({ logo: null, original_language: "hi" })), 0);
+  assert.equal(logoTier(T({ logo: null, original_language: "hi", logo_orig: true })), 1);
   const items = ["a:none", "b:yes", "c:unk", "d:none", "e:yes"];
   const tier = (x) => (x.endsWith(":none") ? 1 : 0);
   assert.deepEqual(rankByLogo(items, tier), ["b:yes", "c:unk", "e:yes", "a:none", "d:none"]);

@@ -100,3 +100,19 @@ test("lazy gate: blocked() reports inflight / cooldown, not the global gap", () 
   assert.equal(g.blocked("a", 500), "cooldown");
   assert.equal(g.blocked("a", 1500), null);
 });
+
+test("logoUnchecked: unresolved, or an old en,null-only none for a non-English title", () => {
+  const { logoUnchecked } = require("../lib/title-logos");
+  assert.equal(logoUnchecked({}), true);
+  assert.equal(logoUnchecked({ logo: "/a.png" }), false);
+  assert.equal(logoUnchecked({ logo: null, original_language: "en" }), false);
+  assert.equal(logoUnchecked({ logo: null }), false);
+  assert.equal(logoUnchecked({ logo: null, original_language: "hi" }), true);
+  const e = { logo: null, original_language: "hi" };
+  applyLogo(e, { images: { logos: [] } });
+  assert.equal(e.logo_orig, true);
+  assert.equal(logoUnchecked(e), false);
+  const c = logoBackfillCandidates({ entries: [["movie:1", { source: "tmdb", tmdb_id: 5, logo: null, original_language: "ta" }]] });
+  assert.equal(c.length, 1);
+  assert.equal(c[0].origLang, "ta");
+});

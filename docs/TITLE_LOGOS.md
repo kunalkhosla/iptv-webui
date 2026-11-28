@@ -10,7 +10,9 @@ instead of the plain-text title on hero/detail screens.
   with `en,<original>,null`.
 - Selection (`lib/title-logos.js` `pickLogo`): PNG only, width >= 150; English
   first, then the original language, then language-null; then highest
-  `vote_average`, then width.
+  `vote_average`, then width. A non-English title resolved to none is stamped
+  `logo_orig: true`; older `logo: null` entries without it (from the en,null-only
+  lookup) count as unresolved and are looked up again on demand.
 - Stored on the TMDB cache entry as `logo` (just the file_path string, e.g.
   `"/abc123.png"`; `null` = checked, none available; key absent = not yet looked up).
 - Backfill: `backfillLogos` fetches `/{movie|tv}/{id}/images` for library titles
@@ -48,10 +50,10 @@ flight or cooling down after a failure, and for `x-khouch-internal` calls).
 ## Hero selection
 
 VOD heroes (`lib/hero-pick.js`) only take titles with a confident TMDB match (a
-backdrop plus a real title-token overlap, not the plausibility guard's lenient
-zero-overlap pass) and a sane name: no `SxxEyy` / `Ep 12` / `Episode 123`,
-dotted or dated release names (`AEW.Dynamite.2020.09.09`), `(Full Drama)` /
-stage-drama / `|` upload names, or long `A - B - C` YouTube-style names. Each
+backdrop plus >= 60% of the stream title's words in one TMDB name, or a compact
+fuzzy match; not the plausibility guard's lenient zero-overlap pass) and a sane name: no `SxxEyy` / `Ep 12` / `Episode 123`,
+dotted or dated release names (`AEW.Dynamite.2020.09.09`), `(... Full ...)` /
+stage-drama / `|` upload names, or long names with a comma cast list after " - ". Each
 category is scanned up to 30 items for its 5. Titles TMDB has no logo for
 (`logo: null`) rank after the rest; the daily shuffle, kid-cert and adult rules
 are unchanged. Only when nothing qualifies (no TMDB data yet) does the hero fall

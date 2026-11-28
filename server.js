@@ -600,7 +600,7 @@ const inflight = new Map();
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const { entryKind } = require("./lib/new-trailers");
-const { createLazyGate, pickLogo, logoImageLangs, logoUrl, logoBackfillCandidates, applyLogo } = require("./lib/title-logos");
+const { createLazyGate, pickLogo, logoImageLangs, logoUnchecked, logoUrl, logoBackfillCandidates, applyLogo } = require("./lib/title-logos");
 const { createEligibilityMemo, looksLikeRelease, logoTier, rankByLogo } = require("./lib/hero-pick");
 const heroEligibleMemo = createEligibilityMemo();
 const { pickTrailerKey, selectNewTrailers, backfillCandidates, applyReleaseInfo, buildTrailerKeyIndex, trailerKeyAllowed } = require("./lib/new-trailers");
@@ -8693,6 +8693,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   // yet) does the hero fall back to sane-named titles.
   const heroPool = [];
   const heroLoose = [];
+  const looseSeen = new Set();
   const vodHero = mode !== "live";
   for (const items of byCat.values()) {
     let took = 0;
@@ -8705,7 +8706,8 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       if (isAdultForHero(s)) { seen.add(s.id); continue; }
       if (isLQ(s)) continue;
       if (vodHero && !heroEligibleMemo(`${mode}:${s.id}`, s, tmdbFor(s.id))) {
-        if (heroLoose.length < 200 && !looksLikeRelease(s.name)) heroLoose.push(s);
+        const lk = titleKey || (s.tmdb_id ? `t${s.tmdb_id}` : `i${s.id}`);
+        if (heroLoose.length < 200 && !looseSeen.has(lk) && !looksLikeRelease(s.name)) { looseSeen.add(lk); heroLoose.push(s); }
         continue;
       }
       heroPool.push(s); seen.add(s.id); took++;
@@ -8749,7 +8751,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   // first item's, so even the first view usually shows title art.
   let heroColdWait = null;
   if (vodHero && TMDB_API_KEY && isOwnerAccount(req.account || currentAccount())) {
-    const unchecked = heroRanked.filter((h) => { const t = tmdbFor(h.id); return t && t.source === "tmdb" && t.tmdb_id && !("logo" in t); });
+    const unchecked = heroRanked.filter((h) => { const t = tmdbFor(h.id); return t && t.source === "tmdb" && t.tmdb_id && logoUnchecked(t); });
     const first = hero[0];
     const firstT = first && tmdbFor(first.id);
     // No wait while that title's lookup is already running or cooling down after
@@ -8865,8 +8867,9 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     chips,
     collections,
   });
-  if (heroColdWait) heroColdWait.then(send, send);
-  else send();
+  if (heroColdWait) {
+    heroColdWait.then(send, send).catch((e) => { console.warn(`[home] send: ${e.message}`); if (!res.headersSent) res.status(500).json({ error: "home failed" }); });
+  } else send();
 });
 
 // Single-language "collection" — a dedicated browse surface for one
@@ -11188,7 +11191,8 @@ app.get("/api/subtitles/:mode(movie|series)/:id(\\d{1,12})/:lang(en|hi).vtt", as
 // so a title someone is looking at doesn't wait for the cron backfill.
 const logoGate = createLazyGate();
 let logoSaveTimer = null;
-// Resolves "busy" when the gate refused the start (another fill too recent or in flight).
+// Resolves "busy" when the gate refused the start (another fill too recent or in
+// flight), "fail" when TMDB did not answer.
 // Gate id ("movie:<tmdb_id>" / "series:<tmdb_id>") of a cache entry, null when not fillable.
 function logoFillId(key, entry) {
   if (!entry || entry.source !== "tmdb" || !entry.tmdb_id) return null;
@@ -11198,11 +11202,11 @@ function logoFillId(key, entry) {
 }
 async function lazyFillLogo(key, entry) {
   const fid = logoFillId(key, entry);
-  if (!fid || "logo" in entry) return;
+  if (!fid || !logoUnchecked(entry)) return;
   const kind = fid.slice(0, fid.indexOf(":"));
   if (!logoGate.tryStart(fid)) return "busy";
   const res = await tmdbRaw(`/${kind === "series" ? "tv" : "movie"}/${entry.tmdb_id}/images?include_image_language=${logoImageLangs(entry.original_language)}`);
-  if (res === null) { logoGate.fail(fid); return; }
+  if (res === null) { logoGate.fail(fid); return "fail"; }
   logoGate.done(fid);
   applyLogo(entry, { images: res });
   const raw = tmdbCache[key];
@@ -11227,14 +11231,21 @@ function warmHeroLogos(keys) {
   if (heroLogoWarm.running || !heroLogoWarm.queue.length) return;
   heroLogoWarm.running = true;
   (async () => {
+    let fails = 0;
+    const retried = new Set();
     try {
       while (heroLogoWarm.queue.length) {
         const key = heroLogoWarm.queue.shift();
         heroLogoWarm.queued.delete(key);
         const e = tmdbCache[key];
-        if (!e || "logo" in e) continue;
+        if (!e || !logoUnchecked(e) || logoGate.blocked(logoFillId(key, e))) continue;
         await new Promise((r) => setTimeout(r, 350));
-        await lazyFillLogo(key, e).catch(() => {});
+        const out = await lazyFillLogo(key, e).catch(() => "fail");
+        // TMDB down: drop the rest; a later /api/home offers them again.
+        if (out === "fail" && ++fails >= 5) { heroLogoWarm.queue.length = 0; heroLogoWarm.queued.clear(); break; }
+        if (out !== "fail" && out !== "busy") fails = 0;
+        // Lost the gate to another fill (e.g. /api/home's cold wait): one more try at the back.
+        if (out === "busy" && !retried.has(key)) { retried.add(key); heroLogoWarm.queued.add(key); heroLogoWarm.queue.push(key); }
       }
     } finally {
       heroLogoWarm.running = false;
