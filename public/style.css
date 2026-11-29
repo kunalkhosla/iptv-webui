@@ -433,6 +433,8 @@ main {
 .search-all-strip::-webkit-scrollbar { display: none; }
 .search-all-strip .channel { flex: 0 0 auto; width: 120px; }
 .search-all-strip .channel.live { width: 200px; }
+.search-people-strip { padding-top: 4px; }
+.search-people-strip .cast-card { flex: 0 0 auto; width: 108px; }
 
 /* --- Home: hero + rails ------------------------------------------------ */
 #hero {

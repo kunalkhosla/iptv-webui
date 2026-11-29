@@ -9372,6 +9372,8 @@ function rankWithDubClusters(items, scoreOf, voteOf, langRank) {
     return langRank(a.s) - langRank(b.s);
   });
 }
+// "the blind side" -> "blind side" (normalized titles only).
+const dropLeadingArticle = (normTitle) => normTitle.replace(/^(?:the|a|an) /, "");
 const nameMatchRank = (normName, normQuery, queryTokens) => {
   if (!normQuery) return 1;
   if (normName.includes(normQuery)) return 3;
@@ -9510,6 +9512,100 @@ async function translateNlQueryCached(q) {
   return p;
 }
 
+// ── Person search (docs/PERSON_SEARCH.md) ───────────────────────────
+// A per-account index of everyone in the cached TMDB credits (top-billed
+// cast + directors of every matched title), so "sandra bull" / "bullock" /
+// "tom han" find people and their catalog titles without a TMDB call. Built
+// in chunks off the request path (~90k titles, ~1.5 s of work in total) and
+// rebuilt when the catalog changes, or at most every 10 min while the TMDB
+// cache keeps changing. Until the first build lands, search runs without it.
+const personSearch = require("./lib/person-search");
+const PERSON_INDEX_MODES = ["movie", "series", "disk"];
+const PERSON_INDEX_REFRESH_MS = 10 * 60_000;
+const personIndexByAccount = new Map(); // acctKey -> { idx, byIds, version, at, building }
+function personIndexFor(actx = currentAccount()) {
+  const key = isOwnerAccount(actx) ? "owner" : accountKeyOf(actx);
+  let st = personIndexByAccount.get(key);
+  if (!st) { st = { idx: null, byIds: null, version: -1, at: 0, building: false }; personIndexByAccount.set(key, st); }
+  const ixs = getIndexesFor(actx);
+  if (!st.building && ixs.movie?.ready) {
+    // A cold build fills a mode's byId in place and flips `ready` after, so
+    // the snapshot records only ready maps (null while building).
+    const byIds = PERSON_INDEX_MODES.map((m) => (ixs[m]?.ready ? ixs[m].byId : null));
+    const catalogChanged = !st.byIds || byIds.some((b, i) => b !== st.byIds[i]);
+    const tmdbChanged = st.version !== tmdbCacheVersion && Date.now() - st.at > PERSON_INDEX_REFRESH_MS;
+    if (catalogChanged || tmdbChanged) {
+      st.building = true;
+      const version = tmdbCacheVersion;
+      const tick = () => new Promise((r) => setImmediate(r));
+      (async () => {
+        const b = personSearch.personIndexBuilder();
+        let n = 0;
+        for (let i = 0; i < PERSON_INDEX_MODES.length; i++) {
+          if (!byIds[i]) continue;
+          const m = PERSON_INDEX_MODES[i];
+          for (const s of byIds[i].values()) {
+            b.add({ mode: m, id: s.id, t: tmdbCache[`${m}:${s.id}`] });
+            if (++n % 1000 === 0) await tick();
+          }
+        }
+        const it = b.finish();
+        let r = it.next();
+        while (!r.done) { await tick(); r = it.next(); }
+        st.idx = r.value;
+        Object.assign(st, { byIds, version, at: Date.now() });
+      })()
+        .catch((e) => {
+          // Back off: retried on the next catalog change or after the refresh
+          // interval, not on every search.
+          Object.assign(st, { byIds, version: -1, at: Date.now() });
+          console.warn(`[person-search] index build failed: ${e.message}`);
+        })
+        .finally(() => { st.building = false; });
+    }
+  }
+  return st.idx;
+}
+// The live stream behind an index title, or null when the catalog moved on
+// since the build (gone, or the id now holds a different TMDB title).
+function personTitleStream(ixs, ref) {
+  const s = ixs[ref.mode]?.byId?.get(ref.id);
+  if (!s) return null;
+  return (tmdbCache[`${ref.mode}:${ref.id}`]?.tmdb_id || null) === ref.tmdbId ? s : null;
+}
+// People with at least one title the viewer may see (`passes(mode, s)`: kid
+// certs, title language), as { match, name, profile } — what clients render
+// is { name, profile } (TMDB w185 photo URL or null).
+function peoplePayload(idx, matches, passes, actx = currentAccount()) {
+  if (!idx) return [];
+  const ixs = getIndexesFor(actx);
+  return personSearch.visiblePeople(idx, matches, (ref) => {
+    const s = personTitleStream(ixs, ref);
+    return !!s && passes(ref.mode, s);
+  }).map((m) => ({
+    match: m,
+    name: m.person.name,
+    profile: m.person.profile ? `${TMDB_IMG_BASE}/w185${m.person.profile}` : null,
+  }));
+}
+const peopleOut = (people) => people.slice(0, 10).map(({ name, profile }) => ({ name, profile }));
+// The titles to fold into the title results — the best match's, when it is
+// strong and the viewer can see it — as a Set of `${mode}:${id}`, or null.
+function personFoldSet(idx, matches, people, actx = currentAccount()) {
+  const top = matches[0];
+  if (!top || !top.strong || people[0]?.match !== top) return null;
+  const ixs = getIndexesFor(actx);
+  const out = new Set();
+  for (const ref of personSearch.personTitles(idx, top.person)) {
+    if (personTitleStream(ixs, ref)) out.add(`${ref.mode}:${ref.id}`);
+  }
+  return out.size ? out : null;
+}
+// Where a folded person's titles rank in the title results: below exact /
+// prefix / whole-word title matches, above loose fragments ("Bullet" for
+// "bull") and cast-only hits.
+const PERSON_FOLD_SCORE = 2.5;
+
 // Search across the in-memory index for a mode. Token-AND name match
 // (normalized, punctuation-insensitive); bounded result count. Designed
 // for HA / external clients that want to drive a search-as-you-type UI
@@ -9519,7 +9615,7 @@ app.get("/api/search/all", async (req, res, next) => {
   const q = String(req.query.q || "").trim().toLowerCase();
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 60);
   const groupTitles = req.query.group === "1"; // docs/VARIANTS.md
-  if (!q) return res.json({ q, disk: [], movie: [], series: [], live: [] });
+  if (!q) return res.json({ q, disk: [], movie: [], series: [], live: [], people: [], peopleFirst: false });
 
   const userState = getProfileState(req.profileId);
   const activeProfile = profiles.profiles.find(p => p.id === req.profileId) || null;
@@ -9661,7 +9757,7 @@ app.get("/api/search/all", async (req, res, next) => {
   // live mode has no facet filter, so stripping facet tokens there
   // breaks "comedy central" — and the translated name for the NL
   // rerun, so a translation like name:"batman" can change the outcome.
-  const searchMode = (mode, parsed, hasFacets, couldBeName, nameQ) => {
+  const searchMode = (mode, parsed, hasFacets, couldBeName, nameQ, foldSet) => {
     const ix = indexes[mode];
     if (!ix.ready || ix.byId.size === 0) return [];
     // Live channels have no us_cert; running the strict allow-list
@@ -9846,14 +9942,23 @@ app.get("/api/search/all", async (req, res, next) => {
           const tokHit = (tok, text) => (tok.length <= 2
             ? text.includes(" " + tok + " ")
             : text.includes(" " + (tok.length >= 5 ? tok.slice(0, 4) : tok)));
-          if (!userTokens.every((tok) => tokHit(tok, st.title) || tokHit(tok, st.other))) continue;
+          const folded = !!foldSet?.has(`${mode}:${s.id}`);
+          if (!userTokens.every((tok) => tokHit(tok, st.title) || tokHit(tok, st.other))) {
+            // A title of the person the query names ("sandra bulock" ->
+            // Sandra Bullock) even when the loose cast match missed it.
+            if (folded) matches.push({ s, t, dtKey: dedupKeyOf(s), titleScore: PERSON_FOLD_SCORE });
+            continue;
+          }
           // How well does the TITLE itself match? (cast-only hits rank last)
           const qj = userTokens.join(" ");
-          if (st.tj === qj) titleScore = 5;
+          // "blind side" is an exact hit on "The Blind Side" too (popularity
+          // then decides between it and a bare "Blind Side").
+          if (st.tj === qj || dropLeadingArticle(st.tj) === qj) titleScore = 5;
           else if (st.tj.startsWith(qj + " ")) titleScore = 4;
           else if (userTokens.every((tok) => st.title.includes(" " + tok + " "))) titleScore = 3;
           else if (userTokens.every((tok) => tokHit(tok, st.title))) titleScore = 2;
           else if (userTokens.some((tok) => tokHit(tok, st.title))) titleScore = 1;
+          if (folded && titleScore < PERSON_FOLD_SCORE) titleScore = PERSON_FOLD_SCORE;
           }
         }
         // Title hits are always kept; cast/director-only hits are capped so a
@@ -9869,7 +9974,8 @@ app.get("/api/search/all", async (req, res, next) => {
         if (matches.length >= 60000) break;
       }
       // Rank: how well the title matches first (exact > prefix > whole words
-      // > word prefixes > partial > cast-only), then audience size.
+      // > the named person's titles > word prefixes > partial > cast-only),
+      // then audience size.
       // Same-titleKey candidates (dub variants of one show) tiebreak on
       // langRank instead — see the comment on langRank above — so eligible()
       // below sees the profile's onboarded-language dub first.
@@ -9892,12 +9998,15 @@ app.get("/api/search/all", async (req, res, next) => {
     const ranked = [];
     for (const s of ix.byId.values()) {
       const rank = nameMatchRank(normalizeForSearch(s.name), normQ, qTokens);
-      if (!rank) continue;
+      // The named person's titles ("bullock" -> Sandra Bullock's films) rank
+      // just below whole-word title hits (3 + 2) and above fragments.
+      const folded = !!foldSet?.has(`${mode}:${s.id}`);
+      if (!rank && !folded) continue;
       // Title quality bonus: an exact title ("Sholay") beats a title that merely
       // contains the word ("The Sholay Girl"); a prefix beats a mid-title hit.
       const tj = normalizeForSearch(cleanPanelTitle(s.name || "") || s.name || "");
-      const bonus = tj === normQ ? 10 : tj.startsWith(normQ + " ") ? 5 : (" " + tj + " ").includes(" " + normQ + " ") ? 2 : 0;
-      ranked.push({ s, rank: rank + bonus, dtKey: dedupKeyOf(s) });
+      const bonus = !rank ? 0 : (tj === normQ || dropLeadingArticle(tj) === normQ) ? 10 : tj.startsWith(normQ + " ") ? 5 : (" " + tj + " ").includes(" " + normQ + " ") ? 2 : 0;
+      ranked.push({ s, rank: Math.max(rank + bonus, folded ? 4 : 0), dtKey: dedupKeyOf(s) });
     }
     // Same-titleKey candidates (dub variants of one show) tiebreak on
     // langRank instead of raw rank — see the comment on langRank above —
@@ -9971,12 +10080,38 @@ app.get("/api/search/all", async (req, res, next) => {
 
   // Disk (local library) first — the user's own media ranks above panel
   // results. Omitted entirely for non-owner tenants (empty disk index).
-  const runAll = (p, hf, cbn, nameQ) => ({
-    disk: searchMode("disk", p, hf, cbn, nameQ),
-    movie: searchMode("movie", p, hf, cbn, nameQ),
-    series: searchMode("series", p, hf, cbn, nameQ),
-    live: searchMode("live", p, hf, cbn, nameQ),
-  });
+  // People the query names (lib/person-search.js): matched on the name
+  // residual when facets were parsed out ("sandra bullock 2009"), else on
+  // the whole query. The best strong match's titles fold into the results.
+  const personIdx = personIndexFor();
+  const personGate = (mode, s) => titleLangPasses(s.name) && !kidBlocker(s);
+  const runAll = (p, hf, cbn, nameQ) => {
+    const personQ = hf ? (p.name || "") : nameQ;
+    const matches = personIdx && personQ ? personSearch.matchPeople(personIdx, personQ, { limit: 12 }) : [];
+    const people = peoplePayload(personIdx, matches, personGate);
+    const fold = personFoldSet(personIdx, matches, people);
+    const out = {
+      disk: searchMode("disk", p, hf, cbn, nameQ, fold),
+      movie: searchMode("movie", p, hf, cbn, nameQ, fold),
+      series: searchMode("series", p, hf, cbn, nameQ, fold),
+      live: searchMode("live", p, hf, cbn, nameQ, null),
+      people: peopleOut(people),
+      peopleFirst: false,
+    };
+    // The People row leads when the query names that person — unless a
+    // title is named just as well ("rocky": the film leads, Rocky Balboa's
+    // namesake follows), short of the person's exact full name.
+    if (fold) {
+      const nq = normalizeForSearch(personQ);
+      const titleNamed = [out.disk[0], out.movie[0], out.series[0]].some((t) => {
+        if (!t) return false;
+        const tj = dropLeadingArticle(normalizeForSearch(cleanPanelTitle(t.name || "") || t.name || ""));
+        return tj === nq || tj.startsWith(nq + " ");
+      });
+      out.peopleFirst = matches[0].fullName || !titleNamed;
+    }
+    return out;
+  };
   const countHits = (r) => r.disk.length + r.movie.length + r.series.length + r.live.length;
 
   let results = runAll(parsed, hasFacets, couldBeName, q);
@@ -10024,6 +10159,9 @@ app.get("/api/search/all", async (req, res, next) => {
             rerun.series = rerun.series.filter(kidPass);
           }
           if (countHits(rerun) > countHits(results)) {
+            // The rerun matched people on the translated name; keep the
+            // typed query's People row when that finds none.
+            if (!rerun.people.length) Object.assign(rerun, { people: results.people, peopleFirst: false });
             results = rerun;
             effectiveParsed = nlParsed;
             effectiveHasFacets = nlHasFacets;
@@ -10037,6 +10175,8 @@ app.get("/api/search/all", async (req, res, next) => {
 
   res.json({
     q,
+    // people: [{name, profile}] — opens the Person page; peopleFirst: the
+    // query names that person strongly, so the People row leads.
     ...results,
     // Clients render a "Genre: Thriller" header above the results
     // when this is set — gives the user a visual cue that the
@@ -10055,6 +10195,32 @@ app.get("/api/search/all", async (req, res, next) => {
     } : null,
   });
   } catch (e) { next(e); } // async handler — rejections don't reach Express 4's error middleware on their own
+});
+
+// People matching a query (docs/PERSON_SEARCH.md) — the TV's People row
+// (its title rows come from /api/search/:mode). Same people, gates and
+// peopleFirst as /api/search/all.
+app.get("/api/search/people", (req, res) => {
+  const q = String(req.query.q || "").trim().toLowerCase();
+  if (!q) return res.json({ q, people: [], peopleFirst: false });
+  const activeProfile = profiles.profiles.find((p) => p.id === req.profileId) || null;
+  const kidBlocker = makeKidsBlocker(activeProfile);
+  const userState = getProfileState(req.profileId);
+  const gates = {};
+  const gateFor = (mode) => {
+    if (gates[mode]) return gates[mode];
+    const keys = profileModeKeys(userState, mode);
+    const on = mode !== "disk" && !!userState.filter?.onboarded && keys.length > 0;
+    return (gates[mode] = on ? makeTitleLangFilter(new Set(keys)) : () => true);
+  };
+  const personIdx = personIndexFor();
+  const matches = personIdx ? personSearch.matchPeople(personIdx, q, { limit: 12 }) : [];
+  const people = peoplePayload(personIdx, matches, (m, s) => !kidBlocker(s) && gateFor(m)(s.name));
+  // No title results here to compare against: a strong lone word ("rocky")
+  // may also be a title, so only a full name or several words lead.
+  const top = matches[0];
+  const peopleFirst = !!(top?.strong && people[0]?.match === top && (top.fullName || /\s/.test(q)));
+  res.json({ q, people: peopleOut(people), peopleFirst });
 });
 
 app.get("/api/search/:mode(live|movie|series|disk)", (req, res) => {
@@ -10084,16 +10250,31 @@ app.get("/api/search/:mode(live|movie|series|disk)", (req, res) => {
   // in iteration order, capped at the limit.
   const normQ = normalizeForSearch(q);
   const qTokens = normQ.split(" ").filter(Boolean);
+  // Titles of the person the query strongly names ("sandra bull" -> Sandra
+  // Bullock) rank between a contiguous title hit (3) and an all-tokens one
+  // (2), most-watched first — same fold as /api/search/all.
+  let fold = null;
+  if (q && mode !== "live") {
+    const personIdx = personIndexFor();
+    const matches = personIdx ? personSearch.matchPeople(personIdx, q, { limit: 12 }) : [];
+    const people = peoplePayload(personIdx, matches, (m, x) => !isKidBlocked(x) && (m === "disk" || titleLangPasses(x.name)));
+    fold = personFoldSet(personIdx, matches, people);
+  }
   const ranked = [];
   for (const s of ix.byId.values()) {
     if (isKidBlocked(s)) continue;
     if (!titleLangPasses(s.name)) continue;
-    const rank = nameMatchRank(normalizeForSearch(s.name), normQ, qTokens);
+    let rank = nameMatchRank(normalizeForSearch(s.name), normQ, qTokens);
+    let vc = 0;
+    if (fold?.has(`${mode}:${s.id}`) && rank < PERSON_FOLD_SCORE) {
+      rank = PERSON_FOLD_SCORE;
+      vc = tmdbCache[`${mode}:${s.id}`]?.vote_count || 0;
+    }
     if (!rank) continue;
-    ranked.push({ s, rank });
+    ranked.push({ s, rank, vc });
     if (!q && ranked.length >= limit) break;
   }
-  if (q) ranked.sort((a, b) => b.rank - a.rank);
+  if (q) ranked.sort((a, b) => (b.rank - a.rank) || (b.vc - a.vc));
   // Dedup genuine duplicate catalog listings (two separate ids both named
   // bare "Kohrra", for instance — confirmed live on this panel) that
   // slip through unrelated to onboarding: titleLangPasses above already
@@ -13597,7 +13778,17 @@ app.get("/api/person/credits", async (req, res) => {
     const nm = getProfileState(req.profileId).notifyMe || [];
     const inCat = catalogLookupFor(currentAccount());
     const flag = (list) => (kid ? [] : (list || []).filter((c) => !inCat(c.kind, c.tmdb_id)).slice(0, 12).map((c) => ({ ...c, notify: nm.some((e) => e.kind === c.kind && e.tmdb_id === c.tmdb_id && !e.landed) })));
-    res.json({ ...payload, elsewhere: { movie: flag(payload.elsewhere?.movie), series: flag(payload.elsewhere?.series) } });
+    // Catalog titles pass the viewer's kid-cert gate (the cached payload is
+    // shared across profiles). The People row in search opens this page.
+    const kidBlocked = makeKidsBlocker(findProfile(req.profileId));
+    // personCache is keyed by name only (shared across accounts): trust the
+    // stream's cert only when the id still holds the same TMDB title.
+    const visible = (mode, list) => (list || []).filter((it) => {
+      const s = indexes[mode]?.byId?.get(it.id);
+      return !kidBlocked(s && s.tmdb_id === it.tmdb_id ? s : { us_cert: it.us_cert });
+    });
+    const items = { movie: visible("movie", payload.items?.movie), series: visible("series", payload.items?.series) };
+    res.json({ ...payload, items, elsewhere: { movie: flag(payload.elsewhere?.movie), series: flag(payload.elsewhere?.series) } });
   };
   const cached = personCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < PERSON_CACHE_MS) {
@@ -13633,6 +13824,13 @@ app.get("/api/person/credits", async (req, res) => {
       if (c.media_type === "movie") movieIds.add(c.id);
       else if (c.media_type === "tv") seriesIds.add(c.id);
       if (c.character) roleBy.set(`${c.media_type}:${c.id}`, c.character);
+    }
+    // Directed titles too: search lists directors (docs/PERSON_SEARCH.md).
+    for (const c of Array.isArray(credits?.crew) ? credits.crew : []) {
+      if (c.job !== "Director") continue;
+      if (c.media_type === "movie") movieIds.add(c.id);
+      else if (c.media_type === "tv") seriesIds.add(c.id);
+      if (!roleBy.has(`${c.media_type}:${c.id}`)) roleBy.set(`${c.media_type}:${c.id}`, "Director");
     }
 
     const findItems = (mode, idSet) => {
