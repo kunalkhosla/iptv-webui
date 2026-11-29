@@ -15112,7 +15112,7 @@ setInterval(() => {
   else if (p.ended && now - p.lastAccess > PREVIEW_LINGER_MS) stopPreviews("done");
 }, 5000).unref?.();
 
-// GET /api/preview/:mode/:id -> { sid, url, mode, id, series_id, start, duration }
+// GET /api/preview/:mode/:id -> { sid, url, mode, id, series_id, ext, start, duration }
 // 409 busy (someone is watching), 403 not_allowed (kid gate), 503 disabled.
 app.get("/api/preview/:mode(movie|series)/:id(\\d{1,12})", async (req, res, next) => {
   try {
@@ -15241,7 +15241,7 @@ app.get("/api/preview/:mode(movie|series)/:id(\\d{1,12})", async (req, res, next
     console.log(`[preview] ${sid} start ${mode}:${streamId}${seriesId ? ` (series ${seriesId})` : ""} at ${startSecs}s`);
     res.json({
       sid, url: `/api/preview/${sid}/index.m3u8?s=${previewSig(sid)}`,
-      mode, id: Number(streamId), series_id: seriesId ? Number(seriesId) : null,
+      mode, id: Number(streamId), series_id: seriesId ? Number(seriesId) : null, ext,
       start: startSecs, duration: PREVIEW_DURATION_SECS,
     });
   } catch (e) { next(e); }
