@@ -133,6 +133,10 @@ MCP_PUBLIC_URL=https://iptv.example.com
 
 Movie/series search (`/api/search/:mode`; `/api/search/all` only with `?group=1`) returns one tile per title. The tile is the original-language, best-quality copy and adds `langName`, `langGuess`, `quality`, `variantCount` and `variants[]` (every copy the profile may see). `GET /api/variants/:mode/:id` returns the same list for any copy, for a detail-screen "Watch in" picker. Kid-safe. See [docs/VARIANTS.md](docs/VARIANTS.md).
 
+## Person search
+
+Search finds people as well as titles: "sandra bull", "bullock", "tom han" and small typos match actors and directors from the cached TMDB credits (no TMDB call). `/api/search/all` adds `people: [{name, profile}]` and `peopleFirst`; the TV gets the same from `GET /api/search/people?q=`. When the query strongly names one person, their catalog titles also lead the movie/series results (`/api/search/all` and `/api/search/:mode`), above loose title fragments. Kid-safe. See [docs/PERSON_SEARCH.md](docs/PERSON_SEARCH.md).
+
 ## Title logos
 
 TMDB title-logo art is cached per title and exposed as `logo` (full w500 PNG URL or `null`) on `/api/poster/:mode/:id` and on home `hero[]` items. See [docs/TITLE_LOGOS.md](docs/TITLE_LOGOS.md).

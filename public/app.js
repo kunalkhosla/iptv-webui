@@ -3455,7 +3455,8 @@ async function renderUnifiedSearch(q) {
   }
   el.searchAllResults.innerHTML = "";
   const diskResults = Array.isArray(data.disk) ? data.disk : [];
-  const total = diskResults.length + data.movie.length + data.series.length + data.live.length;
+  const people = Array.isArray(data.people) ? data.people : [];
+  const total = diskResults.length + data.movie.length + data.series.length + data.live.length + people.length;
   // TMDB titles the catalog lacks, after the catalog results (adults only;
   // the server answers [] for kid profiles).
   const appendElsewhere = async () => {
@@ -3506,10 +3507,41 @@ async function renderUnifiedSearch(q) {
     sec.append(hdr, strip);
     el.searchAllResults.appendChild(sec);
   };
+  // People the query names (docs/PERSON_SEARCH.md): cast-card portraits that
+  // open the person view. First when the query strongly names one person,
+  // else after the title rows.
+  const addPeople = () => {
+    if (!people.length) return;
+    const sec = document.createElement("div");
+    sec.className = "search-all-section";
+    const hdr = document.createElement("div");
+    hdr.className = "search-all-section-header";
+    hdr.innerHTML = `<span class="search-all-section-title">People</span><span class="search-all-section-count">${people.length}</span>`;
+    const strip = document.createElement("div");
+    strip.className = "search-all-strip search-people-strip";
+    for (const p of people) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "cast-card";
+      const photo = document.createElement("div");
+      photo.className = "cast-photo";
+      if (p.profile) photo.style.backgroundImage = `url("${p.profile}")`;
+      const nm = document.createElement("div");
+      nm.className = "cast-name";
+      nm.textContent = p.name;
+      card.append(photo, nm);
+      card.onclick = () => openPersonView(p.name);
+      strip.appendChild(card);
+    }
+    sec.append(hdr, strip);
+    el.searchAllResults.appendChild(sec);
+  };
+  if (data.peopleFirst) addPeople();
   // Disk (the owner's local library) ranks first.
   addSection("Disk", diskResults, "disk");
   addSection("Movies", data.movie, "movie");
   addSection("Series", data.series, "series");
+  if (!data.peopleFirst) addPeople();
   addSection("Live", data.live, "live");
   appendElsewhere();
 }

@@ -86,6 +86,17 @@ test("contract: /api/search/all returns { q, movie, series, live }", () => {
   ]);
 });
 
+// --- People in search (docs/PERSON_SEARCH.md) — web, phone (search/all)
+// and TV (search/people) render a People row of { name, profile } that opens
+// the Person page; peopleFirst puts it above the title rows.
+test("contract: search returns people + peopleFirst", () => {
+  const all = handlerFor(/app\.get\("\/api\/search\/all/);
+  expectFields("/api/search/all", all, ["people", "peopleFirst"]);
+  const ppl = handlerFor(/app\.get\("\/api\/search\/people/);
+  expectFields("/api/search/people", ppl, ["q", "people", "peopleFirst"]);
+  assert.match(SERVER, /const peopleOut = \(people\) => people\.slice\(0, 10\)\.map\(\(\{ name, profile \}\) => \(\{ name, profile \}\)\)/, "people rows are { name, profile }");
+});
+
 // --- Title variants (docs/VARIANTS.md) — search tiles carry the group's
 // variant fields (spread from lib/variants tileVariantFields; TV route by
 // default, /api/search/all only with ?group=1) and the detail screens'
