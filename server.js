@@ -16354,7 +16354,12 @@ app.get("/api/stream/:mode(live|movie|series|disk)/:id.:ext", async (req, res) =
   // leaves no "someone is watching" signal.)
   const previewGone = req.params.mode === "disk" ? stopPreviews("play disk")
     : previewViewerActivity(ownerKeyOf(req), req.params.mode === "live" ? "play-live" : "play-vod");
-  if (previewGone) await previewGone;
+  // A killed ffmpeg that has not exited within stopPreviews' 2 s may still hold the
+  // provider connection: give it a few seconds more before the player opens its own
+  // (a TV hands a playing preview straight over to the player, ~100 ms after OK).
+  if (previewGone && (await previewGone) === false) {
+    for (let i = 0; i < 50 && previewProcsExiting.size; i++) await new Promise((r) => setTimeout(r, 100));
+  }
 
   // --- Disk (local) media. Decide direct-play vs transcode from the probed
   // codec metadata (no network probe). Return signed same-origin URLs; the
