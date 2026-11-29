@@ -25,13 +25,15 @@ episode). Owner account only. `Cache-Control: no-store`.
 ```json
 { "sid": "p0f6ef5369cd07f55",
   "url": "/api/preview/p0f6ef5369cd07f55/index.m3u8?s=a709e20de869eabd",
-  "mode": "movie", "id": 501, "series_id": null, "start": 600, "duration": 90 }
+  "mode": "movie", "id": 501, "series_id": null, "ext": "mkv", "start": 600, "duration": 90 }
 ```
 
 - `url`: a signed HLS playlist (no cookie needed, like `/api/transcode`): 854 px
   wide H.264 + stereo AAC, 2 s segments, `duration` seconds from `start`. Start
   playback at position 0 of the playlist (it has no end tag until the clip is
   fully encoded).
+- `id` / `series_id` / `ext`: what plays (series: the episode the server picked, its
+  series and container), so the TV can hand the preview over to the real player.
 - `start`: the profile's resume point when it is a real one (past 60 s, before
   the last 10 %), else ~10 % in (60 s .. 15 min; 300 s when the length is
   unknown). Series: the profile's continue pointer (`lastEpisode`, which already
@@ -99,6 +101,23 @@ connection (lib/stream-preview.js):
   activity for Save to Disk's after-viewer grace either.
 
 Logs: `[preview] <sid> start|stop (<reason>) ...`.
+
+### Handoff to the real player (TV)
+
+OK on a tile that shows the stream preview (not a trailer or the pan) opens the
+normal player for the same movie / episode (`id`, `ext`, parent `series_id`) at
+`start` + the clip position. The TV stops its preview player at once (holding
+the last frame for its expand animation) and sends no `/api/preview/stop`: the
+player's ordinary `GET /api/stream` stops the preview (`play vod`) and waits for
+its ffmpeg to exit before answering, so the provider never carries both
+connections, there is no 409 and no stuck slot. The real play then follows every
+viewer rule (priority, progress / history writes, cap=1, Save to Disk yields).
+The TV sends a no-op stop afterwards in case its player never asked.
+
+The preview session is NOT re-tagged as the viewer: it is a 854 px re-encode cut
+to `duration` seconds, while a real play is the panel stream direct (or the full
+transcoder), so reusing its connection would mean a low-quality, time-limited
+stream; the stop-then-open hand-over costs only the ffmpeg exit (milliseconds).
 
 A stopped preview's ffmpeg is SIGKILLed; until it has exited no new preview
 starts (409 `preview`; a warning is logged if one is stuck over 60 s). A real

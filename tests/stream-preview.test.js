@@ -213,6 +213,10 @@ test("server wiring: preview never counts as a viewer and anything real stops it
   assert.ok(bails.some((b) => b > replaced && b < preempt), "inside replaced loop");
   assert.ok(bails.some((b) => b > preempt && b < claim), "before claim");
   assert.ok(route.includes("seq !== previewReqSeq") && route.includes("previewPlayEpoch !== epoch0"));
+  // Handoff to the real player (TV): the answer names what plays (episode + container),
+  // and a real play stops the preview and waits for its ffmpeg before answering.
+  assert.match(route, /series_id: seriesId \? Number\(seriesId\) : null, ext,/);
+  assert.match(src, /previewViewerActivity\(ownerKeyOf\(req\), req\.params\.mode === "live" \? "play-live" : "play-vod"\);\n\s*if \(previewGone\) await previewGone;/);
   // Media routes are registered before the auth middleware (cookie-less players).
   assert.ok(src.indexOf('app.get("/api/preview/:sid(p[0-9a-f]{16})/index.m3u8"') < src.indexOf("app.use((req, res, next) => {\n  if (PUBLIC_PATHS.has(req.path))"));
 });
