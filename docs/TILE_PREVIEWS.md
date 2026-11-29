@@ -109,7 +109,8 @@ normal player for the same movie / episode (`id`, `ext`, parent `series_id`) at
 `start` + the clip position. The TV stops its preview player at once (holding
 the last frame for its expand animation) and sends no `/api/preview/stop`: the
 player's ordinary `GET /api/stream` stops the preview (`play vod`) and waits for
-its ffmpeg to exit before answering, so the provider never carries both
+its ffmpeg to exit before answering (a killed ffmpeg not gone after 2 s gets up to
+5 s more), so the provider never carries both
 connections, there is no 409 and no stuck slot. The real play then follows every
 viewer rule (priority, progress / history writes, cap=1, Save to Disk yields).
 The TV sends a no-op stop afterwards in case its player never asked.
