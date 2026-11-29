@@ -1294,7 +1294,7 @@ function streamingRecently(actx, windowMs = 60000) {
 // A tile preview has (or may still have) the provider connection, or a play request is
 // waiting for a killed preview to let go of it: no track probe may open one now.
 function previewHoldsProvider() {
-  return !!activePreview || playPreviewWaits > 0 || previewRecentlyKilled();
+  return !!activePreview || playPreviewWaits > 0 || previewProcsExiting.size > 0;
 }
 function anyProbeInflight() {
   return panelTracksProbeInflight.size > 0 || audioProbeInflight.size > 0;
@@ -16374,7 +16374,8 @@ app.get("/api/stream/:mode(live|movie|series|disk)/:id.:ext", async (req, res) =
   playPreviewWaits++;
   try {
     if (previewGone) await previewGone;
-    for (let i = 0; i < 50 && previewRecentlyKilled(); i++) await new Promise((r) => setTimeout(r, 100));
+    // A local Disk file needs no provider connection.
+    for (let i = 0; i < 50 && req.params.mode !== "disk" && previewRecentlyKilled(); i++) await new Promise((r) => setTimeout(r, 100));
   } finally { playPreviewWaits--; }
 
   // --- Disk (local) media. Decide direct-play vs transcode from the probed

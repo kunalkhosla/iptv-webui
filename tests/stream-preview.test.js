@@ -180,7 +180,7 @@ test("sids + ffmpeg args", () => {
 test("server wiring: preview never counts as a viewer and anything real stops it", () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
   // Real play requests stop previews before the player starts.
-  assert.match(src, /const previewGone = req\.params\.mode === "disk" \? stopPreviews\("play disk"\)\n\s*: previewViewerActivity\(ownerKeyOf\(req\), req\.params\.mode === "live" \? "play-live" : "play-vod"\);\n(\s*\/\/.*\n)*\s*playPreviewWaits\+\+;\n\s*try \{\n\s*if \(previewGone\) await previewGone;\n\s*for \(let i = 0; i < 50 && previewRecentlyKilled\(\);/);
+  assert.match(src, /const previewGone = req\.params\.mode === "disk" \? stopPreviews\("play disk"\)\n\s*: previewViewerActivity\(ownerKeyOf\(req\), req\.params\.mode === "live" \? "play-live" : "play-vod"\);\n(\s*\/\/.*\n)*\s*playPreviewWaits\+\+;\n\s*try \{\n\s*if \(previewGone\) await previewGone;\n(\s*\/\/.*\n)*\s*for \(let i = 0; i < 50 && req\.params\.mode !== "disk" && previewRecentlyKilled\(\);/);
   // Track probes never open a connection while a preview holds (or may still hold) it.
   assert.match(src, /if \(streamingRecently\(actx\) \|\| previewHoldsProvider\(\)\) return \{ audioTracks: \[\], busy: true \};/);
   assert.ok(src.indexOf("const previewGone = previewViewerActivity") < src.indexOf("const direct = streamUrl(req.params.mode, req.params.id, req.params.ext);"));
