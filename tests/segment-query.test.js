@@ -26,7 +26,7 @@ const src = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
 
 test("server uses segmentQuery and guards probes", () => {
   assert.match(src, /const qq = segmentQuery\(\{/);
-  assert.match(src, /if \(streamingRecently\(actx\)\) return \{ audioTracks: \[\], busy: true \}/);
+  assert.match(src, /if \(streamingRecently\(actx\) \|\| previewHoldsProvider\(\)\) return \{ audioTracks: \[\], busy: true \}/);
   assert.match(src, /anyInflight: anyProbeInflight\(\)/); // live-zap probe guard (decideLiveAudio)
 });
 

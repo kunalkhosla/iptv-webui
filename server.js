@@ -1291,6 +1291,11 @@ const panelTracksProbeInflight = new Map();
 function streamingRecently(actx, windowMs = 60000) {
   return streamingRecentlyIn(streams, actx ? accountKeyOf(actx) : null, windowMs);
 }
+// A tile preview has (or may still have) the provider connection, or a play request is
+// waiting for a killed preview to let go of it: no track probe may open one now.
+function previewHoldsProvider() {
+  return !!activePreview || playPreviewWaits > 0 || previewRecentlyKilled();
+}
 function anyProbeInflight() {
   return panelTracksProbeInflight.size > 0 || audioProbeInflight.size > 0;
 }
@@ -1305,7 +1310,7 @@ async function probePanelTracks(mode, id, ext, actx = currentAccount()) {
   };
   if (fresh()) return fresh();
   if (panelTracksProbeInflight.has(key)) return panelTracksProbeInflight.get(key);
-  if (streamingRecently(actx)) return { audioTracks: [], busy: true };
+  if (streamingRecently(actx) || previewHoldsProvider()) return { audioTracks: [], busy: true };
   if (anyProbeInflight()) {
     const others = [...panelTracksProbeInflight.values(), ...audioProbeInflight.values()].map((p) => p.catch(() => {}));
     let timer;
@@ -1313,7 +1318,7 @@ async function probePanelTracks(mode, id, ext, actx = currentAccount()) {
     clearTimeout(timer);
     if (fresh()) return fresh();
     if (panelTracksProbeInflight.has(key)) return panelTracksProbeInflight.get(key);
-    if (streamingRecently(actx) || anyProbeInflight()) return { audioTracks: [], busy: true };
+    if (streamingRecently(actx) || previewHoldsProvider() || anyProbeInflight()) return { audioTracks: [], busy: true };
   }
   return runPanelTracksProbe(mode, id, ext, actx);
 }
@@ -14982,6 +14987,14 @@ const previewSignals = new Map();     // owner -> latest play/progress/heartbeat
 const previewStartRate = new Map();   // requester -> { n, t }
 // SIGKILLed preview ffmpegs that have not exited yet (may still hold the provider connection).
 const previewProcsExiting = new Map(); // proc -> { pid, at, warned }
+let playPreviewWaits = 0;             // GET /api/stream requests waiting for a killed preview's exit
+// A preview ffmpeg killed in the last 10 s has not exited yet (older ones are stuck; they
+// are warned about and keep previews blocked, but don't stall real plays).
+function previewRecentlyKilled() {
+  const now = Date.now();
+  for (const e of previewProcsExiting.values()) if (now - e.at < 10_000) return true;
+  return false;
+}
 let activePreview = null;             // { sid, requester, mode, id, streamId, accountKey, dir, proc, ... }
 // Bumped by every real play request: a preview request that was waiting
 // (series info, the previous preview's exit) when one arrived gives up.
@@ -16354,12 +16367,15 @@ app.get("/api/stream/:mode(live|movie|series|disk)/:id.:ext", async (req, res) =
   // leaves no "someone is watching" signal.)
   const previewGone = req.params.mode === "disk" ? stopPreviews("play disk")
     : previewViewerActivity(ownerKeyOf(req), req.params.mode === "live" ? "play-live" : "play-vod");
-  // A killed ffmpeg that has not exited within stopPreviews' 2 s may still hold the
-  // provider connection: give it a few seconds more before the player opens its own
-  // (a TV hands a playing preview straight over to the player, ~100 ms after OK).
-  if (previewGone && (await previewGone) === false) {
-    for (let i = 0; i < 50 && previewProcsExiting.size; i++) await new Promise((r) => setTimeout(r, 100));
-  }
+  // A preview ffmpeg killed just now (by this request or anything else a moment ago) may
+  // still hold the provider connection: wait (bounded) until it is gone before the player
+  // opens its own (a TV hands a playing preview straight over to the player, ~100 ms after
+  // OK). Track probes stay off meanwhile (previewHoldsProvider).
+  playPreviewWaits++;
+  try {
+    if (previewGone) await previewGone;
+    for (let i = 0; i < 50 && previewRecentlyKilled(); i++) await new Promise((r) => setTimeout(r, 100));
+  } finally { playPreviewWaits--; }
 
   // --- Disk (local) media. Decide direct-play vs transcode from the probed
   // codec metadata (no network probe). Return signed same-origin URLs; the

@@ -180,7 +180,9 @@ test("sids + ffmpeg args", () => {
 test("server wiring: preview never counts as a viewer and anything real stops it", () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
   // Real play requests stop previews before the player starts.
-  assert.match(src, /const previewGone = req\.params\.mode === "disk" \? stopPreviews\("play disk"\)\n\s*: previewViewerActivity\(ownerKeyOf\(req\), req\.params\.mode === "live" \? "play-live" : "play-vod"\);\n(\s*\/\/.*\n)*\s*if \(previewGone && \(await previewGone\) === false\) \{/);
+  assert.match(src, /const previewGone = req\.params\.mode === "disk" \? stopPreviews\("play disk"\)\n\s*: previewViewerActivity\(ownerKeyOf\(req\), req\.params\.mode === "live" \? "play-live" : "play-vod"\);\n(\s*\/\/.*\n)*\s*playPreviewWaits\+\+;\n\s*try \{\n\s*if \(previewGone\) await previewGone;\n\s*for \(let i = 0; i < 50 && previewRecentlyKilled\(\);/);
+  // Track probes never open a connection while a preview holds (or may still hold) it.
+  assert.match(src, /if \(streamingRecently\(actx\) \|\| previewHoldsProvider\(\)\) return \{ audioTracks: \[\], busy: true \};/);
   assert.ok(src.indexOf("const previewGone = previewViewerActivity") < src.indexOf("const direct = streamUrl(req.params.mode, req.params.id, req.params.ext);"));
   // Any real admission stops a preview; previews never count against the cap.
   assert.match(src, /if \(!diskDlSchedule\.isDiskDownloadOwner\(owner\)\) stopPreviews\(`admit \$\{mode\}`\);/);
@@ -216,7 +218,6 @@ test("server wiring: preview never counts as a viewer and anything real stops it
   // Handoff to the real player (TV): the answer names what plays (episode + container),
   // and a real play stops the preview and waits for its ffmpeg before answering.
   assert.match(route, /series_id: seriesId \? Number\(seriesId\) : null, ext,/);
-  assert.match(src, /previewViewerActivity\(ownerKeyOf\(req\), req\.params\.mode === "live" \? "play-live" : "play-vod"\);\n(\s*\/\/.*\n)*\s*if \(previewGone && \(await previewGone\) === false\) \{\n\s*for \(let i = 0; i < 50 && previewProcsExiting\.size;/);
   // Media routes are registered before the auth middleware (cookie-less players).
   assert.ok(src.indexOf('app.get("/api/preview/:sid(p[0-9a-f]{16})/index.m3u8"') < src.indexOf("app.use((req, res, next) => {\n  if (PUBLIC_PATHS.has(req.path))"));
 });
