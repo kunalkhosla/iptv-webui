@@ -5989,7 +5989,9 @@ function verifyBasicAuth(req) {
 const PUBLIC_PATHS = new Set([
   "/login", "/login/", "/api/login",
   "/signup", "/signup/", "/api/signup", "/api/signup/check",
-  "/favicon.svg",
+  "/favicon.svg", "/favicon-32.png", "/apple-touch-icon.png",
+  // Self-hosted fonts (@font-face) — the login / signup pages use them before sign-in.
+  "/fonts.css",
   "/healthz",
   // The theatre-portraits JS file is just SVG drawing code (no
   // secrets) and is loaded by the login + profile-pick pages — both
@@ -6036,6 +6038,9 @@ app.use((req, res, next) => {
   // an SVG, and they're cacheable forever (the file content is
   // the only thing that changes when we add a new portrait).
   if (req.path.startsWith("/portraits/")) return next();
+  // Font files (woff2 + their OFL license texts): public, like the portraits. Plain
+  // file names only, so a "/fonts/../x" path can't ride the bypass to another file.
+  if (/^\/fonts\/[A-Za-z0-9_-]+\.(woff2|txt)$/.test(req.path)) return next();
   // Resolve the user from session cookie (v2) or Basic Auth fallback.
   const sessionToken = parseSessionCookie(req);
   const sessionUser = sessionToken ? verifySessionToken(sessionToken) : null;
@@ -6497,7 +6502,7 @@ app.get("/branding.local.js", (_req, res) => {
 // negotiation involved.
 const SPA_ASSET_VERSION = process.env.GIT_SHA || "dev";
 const SPA_HTML = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8")
-  .replace(/(href|src)="\/(style\.css|app\.js|nf-helpers\.js|rescue-logic\.js|pause-keepalive\.js|theatre-portraits\.js)"/g,
+  .replace(/(href|src)="\/(style\.css|fonts\.css|app\.js|nf-helpers\.js|rescue-logic\.js|pause-keepalive\.js|theatre-portraits\.js)"/g,
     (_m, attr, file) => `${attr}="/${file}?v=${SPA_ASSET_VERSION}"`);
 function sendSpaShell(res) {
   res.type("html").setHeader("Cache-Control", "no-cache, must-revalidate").send(SPA_HTML);

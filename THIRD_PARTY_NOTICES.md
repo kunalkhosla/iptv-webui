@@ -16,14 +16,19 @@ below; consult the upstream projects for the authoritative text.
   effectively GPL-distributed. Source: https://ffmpeg.org/, Alpine package:
   https://pkgs.alpinelinux.org/package/edge/community/x86_64/ffmpeg
 
+## Bundled fonts (redistributed in `public/fonts/`)
+
+- **Bebas Neue** (Dharma Type) and **Manrope** (The Manrope Project Authors) —
+  SIL Open Font License 1.1, license texts in `public/fonts/OFL-*.txt`.
+  Self-hosted as woff2 (`@font-face` in `public/fonts.css`); Manrope is the
+  variable font (weights 200-800).
+
 ## Client dependencies (CDN-loaded, not redistributed by this repo)
 
 - **hls.js** — Apache License 2.0. https://github.com/video-dev/hls.js
   Loaded from `cdn.jsdelivr.net` at runtime.
 - **Google Cast Web Sender SDK** — Google APIs Terms of Service. Loaded from
   `www.gstatic.com` at runtime.
-- **Bebas Neue**, **Karla** (typography) — SIL Open Font License 1.1. Served
-  by Google Fonts; not bundled in this repo.
 
 ## External services
 
