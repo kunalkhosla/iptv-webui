@@ -141,6 +141,8 @@ Search finds people as well as titles: "sandra bull", "bullock", "tom han" and s
 
 The web client self-hosts its fonts (no Google Fonts request): **Bebas Neue** for display text (wordmark, rail / section headings, text titles; `--font-display`) and **Manrope** for everything else (`--font-body`), declared in `public/fonts.css` with `font-display: swap`; woff2 files and OFL license texts in `public/fonts/`. Times that tick or sit in columns use tabular figures. The logo is the "couch + play" tile (accent `--accent` square, couch and play triangle in `--bg`): `public/favicon.svg`, `favicon-32.png`, `apple-touch-icon.png`, and the header lockup (tile + "KHOUCH" in Bebas Neue; the wordmark hides below 720px, where the header shows the tile alone). The font files, `fonts.css` and the icons are served before sign-in (login page). The Android apps bundle the same two families.
 
+The "Rate this" thumbs (tile, hero, title page, Refine For You) are the Khouch thumb glyph, not emoji: one rounded 1.75-stroke path on a 24-unit grid (`THUMB_PATHS` / `thumbSvg()` in `public/app.js`, `.kthumb` in `style.css`), the same paths as the Android apps' `:fonts` `drawable/khouch_thumb*`. Idle is an outline in the current colour; inside an `.on` control it fills with `--accent` with the cuff seam in `--bg`; down is the glyph rotated 180deg. Selecting pops it (1 -> 1.15 -> 1, 180ms; off under `prefers-reduced-motion`).
+
 ## Title logos
 
 TMDB title-logo art is cached per title and exposed as `logo` (full w500 PNG URL or `null`) on `/api/poster/:mode/:id` and on home `hero[]` items. See [docs/TITLE_LOGOS.md](docs/TITLE_LOGOS.md).

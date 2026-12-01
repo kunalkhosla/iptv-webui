@@ -1423,8 +1423,8 @@ main {
 .channel:hover .plus, .channel .plus.on { opacity: 1; }
 .channel .plus.on { color: var(--accent); }
 /* Taste thumbs — VOD tiles only. Anchored to the BOTTOM-right so they
-   don't collide with ★ (top-right 6px) / + (top-right 40px). 👎 sits at
-   the corner, 👍 to its left. Same reveal-on-hover-or-active behaviour. */
+   don't collide with ★ (top-right 6px) / + (top-right 40px). Down sits at
+   the corner, up to its left. Same reveal-on-hover-or-active behaviour. */
 .channel .thumb {
   position: absolute;
   width: 28px; height: 28px;
@@ -1443,6 +1443,33 @@ main {
 .channel .thumb.up   { bottom: 6px; right: 40px; }
 .channel:hover .thumb, .channel .thumb.on { opacity: 1; }
 .channel .thumb.on { filter: none; }
+.channel .thumb .kthumb { width: 16px; height: 16px; }
+
+/* The Khouch thumb glyph (app.js thumbSvg): rounded 1.75 outline in the current
+   colour; inside an .on control it fills with the accent and the cuff seam shows
+   in --bg. Down = rotated 180deg. Select pop: 1 -> 1.15 -> 1 over 180ms. */
+.kthumb {
+  width: 1.15em; height: 1.15em;
+  display: block;
+  margin: 0 auto;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.kthumb-down { transform: rotate(180deg); }
+.kthumb .kthumb-seam { display: none; stroke: var(--bg); stroke-width: 1.5; }
+.on > .kthumb .kthumb-body { fill: var(--accent); stroke: var(--accent); }
+.on > .kthumb .kthumb-seam { display: inline; }
+.kthumb-pop > .kthumb { animation: kthumb-pop 180ms ease-out; }
+.kthumb-pop > .kthumb-down { animation-name: kthumb-pop-down; }
+@keyframes kthumb-pop { 50% { transform: scale(1.15); } }
+@keyframes kthumb-pop-down { 0%, 100% { transform: rotate(180deg); } 50% { transform: rotate(180deg) scale(1.15); } }
+@media (prefers-reduced-motion: reduce) {
+  .kthumb-pop > .kthumb { animation: none; }
+}
 /* "Hide from Continue Watching" ✕ overlay (#48). Visible on hover for
    tiles on the merged Continue Watching rail; click wipes the recents
    + progress entries so the title disappears from the rail. Anchored
@@ -2548,6 +2575,9 @@ body.player-theater #search-all-view { display: none; }
 .series-mylist-btn.on:hover {
   background: rgba(var(--accent-rgb), 0.28);
 }
+/* .series-actions > button's 14px 22px padding leaves a 44px icon button no
+   content box; centre the thumb glyph instead of letting it overflow right. */
+.series-actions > .series-thumb-btn { padding: 0; }
 .series-thumb-btn.on {
   background: rgba(var(--accent-rgb), 0.18);
   border-color: rgba(var(--accent-rgb), 0.55);
@@ -3266,6 +3296,12 @@ body.filter-open #scrim { opacity: 1; pointer-events: auto; }
   transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
 .refine-verdict:hover { color: var(--fg); }
+.refine-verdict .kthumb {
+  display: inline-block;
+  width: 13px; height: 13px;
+  vertical-align: -2px;
+  margin-right: 4px;
+}
 .refine-verdict.on {
   background: rgba(var(--accent-rgb), 0.18);
   border-color: var(--accent);

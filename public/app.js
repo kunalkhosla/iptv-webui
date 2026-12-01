@@ -6,6 +6,32 @@ const PSEUDO = { RECENTS: "__recents", FAVS: "__favs", MY_LIST: "__mylist", ALL:
 // reports disk.enabled for this account.
 const MODES = ["live", "movie", "series", "disk"];
 const byMode = (fn) => Object.fromEntries(MODES.map((m) => [m, fn(m)]));
+
+// The Khouch thumb: same paths as the Android apps' :fonts drawable/khouch_thumb*
+// (24-unit grid, 1.75 rounded stroke). Outline when idle; inside an `.on` control the
+// style.css .kthumb rules fill it with the accent and show the cuff seam in --bg.
+// Thumbs-down is the same glyph rotated 180 degrees.
+const THUMB_PATHS =
+  '<path class="kthumb-body" d="M4.6 10.25h.8a1.6 1.6 0 0 1 1.6 1.6v7.05a1.6 1.6 0 0 1-1.6 1.6h-.8a1.6 1.6 0 0 1-1.6-1.6v-7.05a1.6 1.6 0 0 1 1.6-1.6z"/>' +
+  '<path class="kthumb-body" d="M7 11.2L10.1 4.95C10.5 4.15 11.4 3.75 12.25 4.05C13.25 4.45 13.75 5.45 13.5 6.5L12.85 9.5H17.85C19.25 9.5 20.3 10.8 20 12.2L18.9 18C18.65 19.4 17.45 20.5 16.05 20.5H7Z"/>' +
+  '<path class="kthumb-seam" d="M7 11.6V19.7"/>';
+const thumbSvg = (down) =>
+  `<svg class="kthumb${down ? " kthumb-down" : ""}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${THUMB_PATHS}</svg>`;
+// Select pop (style.css .kthumb-pop; off under prefers-reduced-motion). Restarts the
+// animation on an element that stays in the DOM.
+function popThumb(btn) {
+  if (!btn || !btn.classList.contains("on")) return;
+  btn.classList.remove("kthumb-pop");
+  void btn.offsetWidth;
+  btn.classList.add("kthumb-pop");
+}
+// Tile thumbs re-render with the grid (toggleFeedback -> refreshView), so the click
+// leaves a "mode:id:dir" note and the rebuilt tile pops itself.
+let _thumbPopKey = null;
+function markThumbPop(mode, id, dir) {
+  _thumbPopKey = `${mode}:${id}:${dir}`;
+  setTimeout(() => { _thumbPopKey = null; }, 400);
+}
 // s.dubLang → short badge code (ISO 639-1, same codes the server uses for
 // TMDB language matching). Mirrors LANGUAGE_GROUP_KEYS server-side.
 const LANG_BADGE_CODE = {
@@ -1441,8 +1467,8 @@ function renderHero() {
       <p class="hero-plot"></p>
       <div class="hero-actions">
         <button type="button" class="hero-play">Play</button>
-        <button type="button" class="act-icon hero-thumb up" title="More like this" aria-label="More like this">👍</button>
-        <button type="button" class="act-icon hero-thumb down" title="Not for me" aria-label="Not for me">👎</button>
+        <button type="button" class="act-icon hero-thumb up" title="More like this" aria-label="More like this">${thumbSvg(false)}</button>
+        <button type="button" class="act-icon hero-thumb down" title="Not for me" aria-label="Not for me">${thumbSvg(true)}</button>
       </div>
     </div>
     <div class="hero-dots"></div>`;
@@ -1608,8 +1634,8 @@ function paintHero(pick) {
     heroDown.classList.toggle("on", state.feedback.down[state.mode].has(pick.id));
   };
   syncHeroThumbs();
-  heroUp.onclick = (e) => { e.stopPropagation(); toggleFeedbackFromHero(state.mode, pick.id, "up"); syncHeroThumbs(); };
-  heroDown.onclick = (e) => { e.stopPropagation(); toggleFeedbackFromHero(state.mode, pick.id, "down"); syncHeroThumbs(); };
+  heroUp.onclick = (e) => { e.stopPropagation(); toggleFeedbackFromHero(state.mode, pick.id, "up"); syncHeroThumbs(); popThumb(heroUp); };
+  heroDown.onclick = (e) => { e.stopPropagation(); toggleFeedbackFromHero(state.mode, pick.id, "down"); syncHeroThumbs(); popThumb(heroDown); };
   scheduleHeroPreview(pick);
 }
 
@@ -3928,7 +3954,7 @@ function channelCard(s, opts = {}) {
 
   // Thumbs — explicit taste signal, VOD only (live is channels, not
   // titles). Uses cardMode so collection/search-all tiles record against
-  // the right mode. 👍/👎 are mutually exclusive; toggling one re-syncs
+  // the right mode. Up / down are mutually exclusive; toggling one re-syncs
   // both so the pair never shows lit together.
   if (cardMode !== "live") {
     const syncThumbs = () => {
@@ -3937,14 +3963,16 @@ function channelCard(s, opts = {}) {
     };
     const up = document.createElement("div");
     up.className = "thumb up" + (state.feedback.up[cardMode].has(s.id) ? " on" : "");
-    up.textContent = "👍";
+    up.innerHTML = thumbSvg(false);
     up.title = "More like this";
-    up.onclick = (e) => { e.stopPropagation(); toggleFeedback(cardMode, s.id, "up"); syncThumbs(); };
+    up.onclick = (e) => { e.stopPropagation(); markThumbPop(cardMode, s.id, "up"); toggleFeedback(cardMode, s.id, "up"); syncThumbs(); popThumb(up); };
     const down = document.createElement("div");
     down.className = "thumb down" + (state.feedback.down[cardMode].has(s.id) ? " on" : "");
-    down.textContent = "👎";
+    down.innerHTML = thumbSvg(true);
     down.title = "Not for me";
-    down.onclick = (e) => { e.stopPropagation(); toggleFeedback(cardMode, s.id, "down"); syncThumbs(); };
+    down.onclick = (e) => { e.stopPropagation(); markThumbPop(cardMode, s.id, "down"); toggleFeedback(cardMode, s.id, "down"); syncThumbs(); popThumb(down); };
+    if (_thumbPopKey === `${cardMode}:${s.id}:up`) popThumb(up);
+    if (_thumbPopKey === `${cardMode}:${s.id}:down`) popThumb(down);
     card.appendChild(up);
     card.appendChild(down);
   }
@@ -7648,8 +7676,8 @@ let _refineTab = "movie";
 let _refineData = { movie: null, series: null };
 let _refineDraft = {};       // "mode:id" -> verdict
 const REFINE_VERDICTS = [
-  { key: "seen_up",        label: "👍 Seen it" },
-  { key: "seen_down",      label: "👎 Seen it" },
+  { key: "seen_up",        label: "Seen it", thumb: "up" },
+  { key: "seen_down",      label: "Seen it", thumb: "down" },
   { key: "not_interested", label: "Not for me" },
   { key: "not_seen",       label: "Haven't seen" },
 ];
@@ -7709,10 +7737,13 @@ function renderRefineBody() {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "refine-verdict" + ((_refineDraft[key] || "not_seen") === v.key ? " on" : "");
-      b.textContent = v.label;
+      if (v.thumb) b.innerHTML = thumbSvg(v.thumb === "down");
+      b.append(v.label);
+      if (v.thumb) b.setAttribute("aria-label", `${v.thumb === "up" ? "Liked" : "Disliked"}, seen it`);
       b.onclick = () => {
         _refineDraft[key] = v.key;
         for (const sib of row.children) sib.classList.toggle("on", sib === b);
+        popThumb(b);
       };
       row.appendChild(b);
     }
@@ -8635,12 +8666,15 @@ el.seriesMyListBtn.onclick = (e) => {
   refreshSeriesMyListBtn();
   refreshSeriesThumbBtns();
 };
+el.seriesThumbUpBtn.innerHTML = thumbSvg(false);
+el.seriesThumbDownBtn.innerHTML = thumbSvg(true);
 el.seriesThumbUpBtn.onclick = (e) => {
   e.stopPropagation();
   const target = openItemTarget();
   if (!target) return;
   toggleFeedback(target.mode, target.id, "up");
   refreshSeriesThumbBtns();
+  popThumb(el.seriesThumbUpBtn);
 };
 el.seriesThumbDownBtn.onclick = (e) => {
   e.stopPropagation();
@@ -8648,6 +8682,7 @@ el.seriesThumbDownBtn.onclick = (e) => {
   if (!target) return;
   toggleFeedback(target.mode, target.id, "down");
   refreshSeriesThumbBtns();
+  popThumb(el.seriesThumbDownBtn);
 };
 el.seriesPlayBtn.onclick = () => {
   if (state.openMovie) {
