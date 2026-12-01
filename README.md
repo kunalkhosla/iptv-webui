@@ -137,6 +137,10 @@ Movie/series search (`/api/search/:mode`; `/api/search/all` only with `?group=1`
 
 Search finds people as well as titles: "sandra bull", "bullock", "tom han" and small typos match actors and directors from the cached TMDB credits (no TMDB call). `/api/search/all` adds `people: [{name, profile}]` and `peopleFirst`; the TV gets the same from `GET /api/search/people?q=`. When the query strongly names one person, their catalog titles also lead the movie/series results (`/api/search/all` and `/api/search/:mode`), above loose title fragments. Kid-safe. See [docs/PERSON_SEARCH.md](docs/PERSON_SEARCH.md).
 
+## Typography + brand
+
+The web client self-hosts its fonts (no Google Fonts request): **Bebas Neue** for display text (wordmark, rail / section headings, text titles; `--font-display`) and **Manrope** for everything else (`--font-body`), declared in `public/fonts.css` with `font-display: swap`; woff2 files and OFL license texts in `public/fonts/`. Times that tick or sit in columns use tabular figures. The logo is the "couch + play" tile (accent `--accent` square, couch and play triangle in `--bg`): `public/favicon.svg`, `favicon-32.png`, `apple-touch-icon.png`, and the header lockup (tile + "KHOUCH" in Bebas Neue; the wordmark hides below 720px, where the header shows the tile alone). The font files, `fonts.css` and the icons are served before sign-in (login page). The Android apps bundle the same two families.
+
 ## Title logos
 
 TMDB title-logo art is cached per title and exposed as `logo` (full w500 PNG URL or `null`) on `/api/poster/:mode/:id` and on home `hero[]` items. See [docs/TITLE_LOGOS.md](docs/TITLE_LOGOS.md).

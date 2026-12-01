@@ -2,8 +2,8 @@
   /* Marquee palette — inky studio blue-black with a single warm
      cyc-light orange and a brass secondary. High contrast, low fatigue,
      one source of warmth. Typography pairs Bebas Neue (condensed
-     uppercase display, see --font-display) with Karla (humanist sans
-     body). The two are loaded via /index.html's Google Fonts <link>;
+     uppercase display, see --font-display) with Manrope (body). Both
+     are self-hosted from /fonts/ (@font-face in /fonts.css);
      callers use the CSS variables below so future palette tweaks
      don't have to chase down every component. */
   --bg:           #0d1124;
@@ -20,7 +20,7 @@
   --shadow:       0 4px 24px rgba(0,0,0,0.5);
   --header-h:     56px;
   --font-display: "Bebas Neue", "Impact", "Arial Narrow", sans-serif;
-  --font-body:    "Karla", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-body:    "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 * { box-sizing: border-box; }
@@ -88,10 +88,9 @@ header {
   flex-shrink: 0;
 }
 .brand-mark {
-  /* Wordmark is gone; the mark stands alone, so size it up a few
-   * notches so the brand still has visual weight in the header. */
-  width: 40px;
-  height: 40px;
+  /* Brand tile (couch + play); the KHOUCH wordmark sits beside it. */
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
   display: block;
 }
@@ -105,14 +104,9 @@ header {
   font-family: var(--font-display);
   font-weight: 400;
   font-size: 22px;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.04em;
   color: var(--fg);
   line-height: 1;
-}
-.brand-name span {
-  font-weight: 500;
-  color: var(--accent);
-  margin-left: 2px;
 }
 .brand-tag {
   font-size: 9.5px;
@@ -379,12 +373,12 @@ main {
   flex: 0 0 auto;
 }
 .person-summary .person-name {
-  font: 700 22px/1.1 var(--font-display);
+  font: 400 22px/1.1 var(--font-display);
   color: var(--fg);
   margin-bottom: 4px;
 }
 .person-summary .person-dept {
-  font: 600 11px/1 var(--font-display);
+  font: 400 11px/1 var(--font-display);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--accent);
@@ -396,7 +390,7 @@ main {
 }
 .search-all-genre-banner {
   display: inline-block;
-  font: 700 11px/1 var(--font-display);
+  font: 400 11px/1 var(--font-display);
   letter-spacing: .12em;
   text-transform: uppercase;
   color: var(--bg);
@@ -413,7 +407,7 @@ main {
   margin-bottom: 10px;
 }
 .search-all-section-title {
-  font: 700 13px/1 var(--font-display);
+  font: 400 13px/1 var(--font-display);
   letter-spacing: .08em;
   text-transform: uppercase;
   color: var(--fg);
@@ -634,6 +628,7 @@ main {
 }
 #collection-title {
   font-family: var(--font-display);
+  font-weight: 400;
   font-size: 30px;
   letter-spacing: 0.5px;
   margin: 0;
@@ -847,6 +842,7 @@ main {
   position: absolute;
   top: 0;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--fg-dim);
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -993,7 +989,7 @@ main {
   border: 1px solid var(--line);
 }
 .guide-channel .ch-name {
-  /* Same family as the "TV Guide" toolbar title — body font (Karla),
+  /* Same family as the "TV Guide" toolbar title — body font (Manrope),
      mixed case. Bebas Neue all-caps was too loud for the long list
      of channel names. */
   font-family: var(--font-body);
@@ -1078,6 +1074,7 @@ main {
 }
 .guide-program .gp-time {
   font-size: 10px;
+  font-variant-numeric: tabular-nums;
   color: var(--fg-dim);
   letter-spacing: 0.04em;
 }
@@ -1808,6 +1805,7 @@ body.player-theater #search-all-view { display: none; }
 #player-scrub-track:hover #player-scrub-thumb { transform: translate(-50%, -50%) scale(1); }
 #player-time {
   font: 500 11px/1 var(--font-body);
+  font-variant-numeric: tabular-nums;
   color: rgba(255,255,255,.8);
   white-space: nowrap;
   min-width: 64px;
