@@ -24,9 +24,12 @@ function popThumb(btn) {
   btn.classList.remove("kthumb-pop");
   void btn.offsetWidth;
   btn.classList.add("kthumb-pop");
+  // Drop the class once it has played, or un-hiding the button (detail modal) replays it.
+  btn.addEventListener("animationend", () => btn.classList.remove("kthumb-pop"), { once: true });
 }
 // Tile thumbs re-render with the grid (toggleFeedback -> refreshView), so the click
-// leaves a "mode:id:dir" note and the rebuilt tile pops itself.
+// leaves a "mode:id:dir" note and the rebuilt tile pops itself (every tile of that
+// title on screen pops together).
 let _thumbPopKey = null;
 function markThumbPop(mode, id, dir) {
   _thumbPopKey = `${mode}:${id}:${dir}`;
