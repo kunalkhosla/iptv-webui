@@ -9345,8 +9345,36 @@ if (location.hash.startsWith("#/")) {
   history.replaceState(null, "", target + location.search);
 }
 
+// Title link (/open/<movie|series|disk>/<id>, docs/OPEN_LINKS.md): open that
+// title page over Home. The server gates it by profile; never plays.
+async function openFromLink() {
+  const m = location.pathname.match(/^\/open\/(movie|series|disk)\/(\d{1,17})\/?$/);
+  const gone = "That title isn't available in Khouch on this profile.";
+  let item = null, failed = gone;
+  if (m) {
+    try {
+      const r = await fetch(`/api/open/${m[1]}/${m[2]}`);
+      if (r.ok) item = await r.json();
+      else if (r.status !== 404) failed = "Couldn't open that link. Reload to try again.";
+    } catch { failed = "Couldn't open that link. Reload to try again."; }
+  }
+  if (!item) {
+    // Keep the url on a transient failure so Reload retries it.
+    if (failed === gone) { history.replaceState(null, "", `/${state.mode}/`); }
+    showBannerError(escapeHtml(failed)); // a toast gets overwritten by the index "ready" one
+    return;
+  }
+  // Home of the title's tab underneath, so Back / close lands there.
+  history.replaceState(null, "", `/${item.type}`);
+  setMode(item.type, { skipUrl: true });
+  if (item.type === "series") openSeries(item);
+  else if (item.type === "disk" && item.isSeriesGroup) openDiskSeriesGroup(item);
+  else openMovie(item, item.type);
+}
+
 initCast();
 bootstrap().then(() => {
-  if (location.pathname.length > 1) applyPath();
+  if (location.pathname.startsWith("/open/")) openFromLink();
+  else if (location.pathname.length > 1) applyPath();
   startReminderPolling();
 });
