@@ -517,8 +517,12 @@ async function pickProfile(id) {
     }
     localStorage.removeItem("lastEpisode");
     localStorage.removeItem("watched");
-    const from = new URLSearchParams(location.search).get("from");
-    location.href = (from && ["live","movie","series"].includes(from)) ? `/${from}/` : "/";
+    const q = new URLSearchParams(location.search);
+    const from = q.get("from");
+    // A title link that stopped here for the profile pick (same-origin /open/ only).
+    const next = q.get("next");
+    location.href = next && /^\/open\/(movie|series|disk)\/\d{1,17}\/?$/.test(next) ? next
+      : (from && ["live","movie","series"].includes(from)) ? `/${from}/` : "/";
   }
 }
 

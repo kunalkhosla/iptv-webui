@@ -5998,6 +5998,8 @@ const PUBLIC_PATHS = new Set([
   // of which can render before a session cookie exists. Same rationale
   // as the /portraits/ path bypass below.
   "/theatre-portraits.js",
+  // Android App Links statement file: Google's verifier fetches it signed out.
+  "/.well-known/assetlinks.json",
 ]);
 // Paths reachable after household sign-in but before picking a
 // profile. Anything else requires the profile cookie too.
@@ -6007,6 +6009,9 @@ const PROFILE_GATED_BYPASS = new Set([
 ]);
 
 const { parseTokens, matchBearer, parseRef, createMcpServer } = require("./lib/mcp");
+const { titleLink, assetLinks } = require("./lib/open-links");
+// Public origin used for shareable title links (docs/OPEN_LINKS.md).
+const LINK_BASE_URL = process.env.LINK_BASE_URL || process.env.MCP_PUBLIC_URL || "";
 // Bearer tokens for POST /mcp (see lib/mcp.js). Unset = endpoint always 401s.
 const mcpTokens = parseTokens(process.env.MCP_TOKENS);
 
@@ -6092,7 +6097,11 @@ app.use((req, res, next) => {
   }
   if (PROFILE_GATED_BYPASS.has(req.path)) return runNext();
   const wantsHtml = (req.headers.accept || "").includes("text/html");
-  if (wantsHtml) return res.redirect(302, "/profile/pick");
+  // A title link survives the profile pick.
+  if (wantsHtml) {
+    return res.redirect(302, req.path.startsWith("/open/")
+      ? `/profile/pick?next=${encodeURIComponent(req.path)}` : "/profile/pick");
+  }
   return res.status(401).json({ error: "profile required" });
 });
 
@@ -6513,6 +6522,14 @@ function sendSpaShell(res) {
 // reachable via a second URL — a bookmark, browser history, or a typed
 // full filename).
 app.get(["/", "/index.html"], (_req, res) => sendSpaShell(res));
+
+// Title links: the web app resolves /open/... client-side via /api/open.
+app.get("/open/:type/:id", (_req, res) => sendSpaShell(res));
+app.get("/.well-known/assetlinks.json", (_req, res) => {
+  const statements = assetLinks(process.env.ANDROID_APP_LINKS);
+  if (!statements.length) return res.status(404).json({ error: "not configured" });
+  res.set("Cache-Control", "public, max-age=3600").json(statements);
+});
 
 app.use(express.static(path.join(__dirname, "public"), {
   setHeaders: (res) => {
@@ -11239,6 +11256,36 @@ app.get("/api/:mode(live|movie|series|disk)/item/:id", (req, res) => {
   res.json(item);
 });
 
+// What a title link points at, for the active profile. Unknown ids and
+// titles a kid profile may not see are the same 404.
+app.get("/api/open/:type(movie|series|disk)/:id(\\d{1,17})", (req, res) => {
+  const { type, id } = req.params;
+  const ix = indexes[type];
+  res.set("Cache-Control", "no-store");
+  if (!ix?.ready) return res.status(503).json({ error: "index not ready" });
+  const item = ix.byId.get(Number(id));
+  // tmdbCache is keyed by the OWNER panel's ids (see tilePoster): a member
+  // account's id would pick up an unrelated title's cert.
+  const t = item && isOwnerAccount(currentAccount()) ? tmdbCache[`${type}:${item.id}`] : null;
+  const cert = item ? effCert(t) || item.us_cert || null : null;
+  if (!item || makeKidsBlocker(findProfile(req.profileId))({ us_cert: cert })) {
+    return res.status(404).json({ error: "not found" });
+  }
+  res.json({
+    type,
+    id: item.id,
+    name: item.name,
+    icon: tilePoster(type, item, t) || item.icon || null,
+    year: item.year ? String(item.year) : null,
+    rating: item.rating != null ? String(item.rating) : null,
+    plot: item.plot || null,
+    container: item.container_extension || item.container || null,
+    us_cert: cert,
+    category_id: item.category_id != null ? String(item.category_id) : null,
+    isSeriesGroup: !!item.isSeriesGroup,
+  });
+});
+
 app.get("/api/:mode(movie|series)/info/:id", async (req, res, next) => {
   try {
     const mode = req.params.mode;
@@ -13184,7 +13231,14 @@ function mcpHit(mode, item) {
   if (item.year) out.year = item.year;
   const cat = item.category_name || item.category;
   if (cat) out.category = cat;
+  const link = titleLink(LINK_BASE_URL, mode, id);
+  if (link) out.link = link;
   return out;
+}
+// The ref plus (movies / series / disk) the title link.
+function mcpRef(mode, item) {
+  const { ref, link } = mcpHit(mode, item);
+  return link ? { ref, link } : { ref };
 }
 
 const mcpNow = () => Math.floor(Date.now() / 1000);
@@ -13227,7 +13281,8 @@ const MCP_TOOLS = [
     name: "search",
     description: "Search the Khouch catalog (live TV channels, movies, series, local disk media). "
       + "Returns every match with an opaque `ref` to pass to resolve_playback. A query like 'CNN' "
-      + "often matches several channels — pick or confirm the right one.",
+      + "often matches several channels — pick or confirm the right one. Movies, series and disk titles "
+      + "carry a `link` to their title page: mention them as markdown links [Title](link).",
     inputSchema: {
       type: "object",
       properties: {
@@ -13316,7 +13371,7 @@ const MCP_TOOLS = [
     name: "continue_watching",
     description: "This profile's Continue Watching: movies and series episodes with a saved "
       + "position (seconds), most recent first. Each `ref` resumes that exact item; pass "
-      + "`position` to the player to seek.",
+      + "`position` to the player to seek. `link` is the title page: mention titles as [Title](link).",
     inputSchema: {
       type: "object",
       properties: { limit: { type: "integer", minimum: 1, maximum: 20 } },
@@ -13339,6 +13394,8 @@ const MCP_TOOLS = [
           title: le.series_name || ix.series.byId?.get(parseInt(seriesId, 10))?.name || "",
           season: le.season ?? null, episode: le.episode_num ?? null, episode_title: le.title || null,
           position: pr?.p ?? 0, duration: pr?.d ?? null,
+          // The series' title page (there is no per-episode one).
+          link: titleLink(LINK_BASE_URL, "series", seriesId) || undefined,
           t: pr?.t || le.when || 0,
         });
       }
@@ -13360,7 +13417,7 @@ const MCP_TOOLS = [
       + "right now: `tonights_pick` (3 best fits for this time of day) and `for_you` (more), each with a "
       + "`ref` and a short `why`. Rotates through the day. For live TV also returns `tonight` "
       + "(highlights). Use for 'what should we watch', 'put on something good'. `kind` movie or series "
-      + "(default movie).",
+      + "(default movie). Movies and series carry a `link` to the title page: mention them as [Title](link).",
     inputSchema: {
       type: "object",
       properties: {
@@ -13399,7 +13456,8 @@ const MCP_TOOLS = [
       + "show right now'. `platform` = a platform name (omit for this week's trending + Hindi/Punjabi "
       + "trending), `language` = english|hindi|punjabi (omit for all), `kind` movie|series (default "
       + "movie). Each item has `rank` (popularity rank on that platform) and, when in Khouch, a `ref`; "
-      + "`not_in_khouch` lists top hits it does not have.",
+      + "`not_in_khouch` lists top hits it does not have. In-Khouch movies / series carry a `link` to "
+      + "their title page: show them as markdown links [Title](link); never invent one.",
     inputSchema: {
       type: "object",
       properties: {
@@ -13460,7 +13518,7 @@ const MCP_TOOLS = [
           // Prefer the native-language canonical, then any non-alternate.
           const s = members.find((m) => m.variants) || members.find((m) => !m.isAlt) || members[0] || null;
           if (s && items.length < limit) {
-            items.push({ rank: e.rank, title: e.title, year: e.year, ref: mcpHit(mode, s).ref });
+            items.push({ rank: e.rank, title: e.title, year: e.year, ...mcpRef(mode, s) });
           } else if (!s && !isKid && missing.length < 5 && e.rank <= 30 && !ix?.byTmdb?.get(e.id)) {
             missing.push({ rank: e.rank, title: e.title, year: e.year });
           }
@@ -13479,7 +13537,9 @@ const MCP_TOOLS = [
       + "title added to a catalog is not detected. `unseen: true` returns only arrivals not already "
       + "returned to this caller (for a recurring alert); otherwise `since_hours` (default 24). Also "
       + "`platform`, `language` english|hindi|punjabi, `kind` movie|series. Each item has the platform, "
-      + "title, year, a short overview, `in_khouch` (and a `ref` when Khouch has it).",
+      + "title, year, a short overview, `in_khouch` (and a `ref` plus a `link` to its title page when "
+      + "Khouch has it). When telling a person about a title that has a `link`, write it as a markdown "
+      + "link [Title](link); never invent a link.",
     inputSchema: {
       type: "object",
       properties: {
@@ -13527,7 +13587,7 @@ const MCP_TOOLS = [
           platform: a.platform_label, kind: a.kind, title: a.title, year: a.year,
           language: a.lang === "en" ? "English" : a.lang === "hi" ? "Hindi" : "Punjabi",
           overview: a.overview, first_seen: new Date(a.first_seen).toISOString(),
-          in_khouch: !!s, ...(s ? { ref: mcpHit(mode, s).ref } : {}),
+          in_khouch: !!s, ...(s ? mcpRef(mode, s) : {}),
         });
         if (out.length >= limit) break;
       }
