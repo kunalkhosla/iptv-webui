@@ -11409,6 +11409,8 @@ app.get("/api/catchup/:id(\\d{1,12})", async (req, res, next) => {
   try {
     const ch = catchupChannel(req, res);
     if (!ch) return;
+    // Same parental gate as /api/stream: this route mints its own signed URL.
+    if (!(await kidPlayAllowed(req, "live", req.params.id))) return res.status(403).json({ error: "not_allowed" });
     const now = Math.floor(Date.now() / 1000);
     const plan = catchupLib.planCatchup({ start: req.query.start, now, days: ch.days });
     if (!plan) return res.status(400).json({ error: "bad start" });
@@ -11431,9 +11433,10 @@ app.get("/api/catchup/:id(\\d{1,12})", async (req, res, next) => {
 });
 
 // Programmes the archive can replay (oldest first), including the one on air.
-app.get("/api/catchup/:id(\\d{1,12})/programmes", (req, res) => {
+app.get("/api/catchup/:id(\\d{1,12})/programmes", async (req, res) => {
   const ch = catchupChannel(req, res);
   if (!ch) return;
+  if (!(await kidPlayAllowed(req, "live", req.params.id))) return res.status(403).json({ error: "not_allowed" });
   const now = Date.now();
   const oldest = now - ch.days * 86400_000;
   const byChannel = isOwnerAccount(currentAccount()) ? epgIndex : getEpgIndexFor(currentAccount()).byChannel;
