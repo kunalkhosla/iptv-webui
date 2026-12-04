@@ -5300,7 +5300,7 @@ app.get("/api/transcode/:mode(live|movie|series|disk)/:id/index.m3u8", async (re
     ? signCatchup(req.params.id, cs, cm)
     : crypto.createHmac("sha256", PROXY_SECRET).update(sigInput).digest("hex").slice(0, 16);
   if (req.query.s !== expected) return res.status(403).end();
-  const catchup = cs ? { start: cs, minutes: cm } : null;
+  const catchup = cs ? { start: cs, minutes: cm, owner: ownerKeyOf(req) } : null;
   // Quality + audio mode are NOT baked into the HMAC — both are UX
   // settings, not authorization concerns. Default audio to "stereo"
   // so legacy callers (web, older TV builds) keep working.
@@ -5335,7 +5335,9 @@ app.get("/api/transcode/:mode(live|movie|series|disk)/:id/index.m3u8", async (re
   const owner = ownerKeyOf(req);
   let tRef = null; // the entry this request runs on (its key can change on an audio restart)
   const killer = (reason = "admit-displace") => {
-    stopTranscoder(tRef || transcoders.get(transcoderKey(req.params.mode, req.params.id, quality, offsetSecs, audio, diskSel, audioTrack) + catchupKeySuffix(cs)), reason);
+    const key = transcoderKey(req.params.mode, req.params.id, quality, offsetSecs, audio, diskSel, audioTrack) + catchupKeySuffix(cs);
+    if (cs) cancelPendingCatchup((p) => p.key === key);
+    stopTranscoder(tRef || transcoders.get(key), reason);
   };
   const ad = admitStream(owner, req.params.mode, req.params.id, killer, currentAccountKey());
   if (!ad.ok) return sendDisplaced(res);
@@ -5352,6 +5354,7 @@ app.get("/api/transcode/:mode(live|movie|series|disk)/:id/index.m3u8", async (re
     for (let i = 0; i < 120; i++) {
       // The provider returned nothing for this stretch of the archive.
       if (t.failed) return res.status(502).json({ error: "catchup_unavailable" });
+      if (t.catchup && t.stopping) return res.status(503).json({ error: "catchup_stopped" });
       // Re-read t.dir each pass: an audio auto-pick restart moves the entry
       // to its new track's key/dir.
       const playlistPath = path.join(t.dir, "index.m3u8");
@@ -5382,6 +5385,7 @@ app.get("/api/transcode/:mode(live|movie|series|disk)/:id/index.m3u8", async (re
     }
     res.status(504).json({ error: "transcoder startup timeout" });
   } catch (e) {
+    if (e && e.code === "CATCHUP_CANCELLED") return res.status(503).json({ error: "catchup_stopped" });
     if (e && e.code === "SOURCE_UNAVAILABLE") {
       return res.status(502).json({ error: "source unavailable" });
     }
@@ -11413,6 +11417,11 @@ app.get("/api/catchup/:id(\\d{1,12})", async (req, res, next) => {
     const gone = previewViewerActivity(ownerKeyOf(req), "play-live");
     if (gone) await gone;
     const audio = normalizeAudio(req.query.a);
+    // Coming from another channel or a title: that transcode's connection must
+    // be gone before the player asks for this one.
+    const mine = callerOwns(req);
+    cancelPendingCatchup((p) => mine(p.owner));
+    await stopAndWait((t) => !isLocalMode(t.mode) && String(t.id) !== String(req.params.id) && [...(t.owners || [])].some(mine), "catchup-switch");
     // A retry by the viewer gets a fresh attempt past the failure cooldown.
     for (const k of [...transcoderFailures.keys()]) if (k.startsWith(`live-${req.params.id}-`) && k.includes("-cs")) transcoderFailures.delete(k);
     const url = `/api/transcode/live/${req.params.id}/index.m3u8?s=${signCatchup(req.params.id, plan.start, plan.minutes)}`
@@ -13067,6 +13076,7 @@ async function normalizeNewEpgTitles({ reason = "cron" } = {}) {
     const fresh = new Set();
     for (const progs of epgIndex.values()) {
       for (const p of progs) {
+        if (p.stop < Date.now() - EPG_PAST_MS) continue; // retained catch-up history
         const t = p.title;
         if (t && !Object.hasOwn(epgNormalized, t) && !fresh.has(t)) fresh.add(t);
         if (fresh.size >= EPG_NORMALIZE_MAX_PER_RUN) break;
@@ -15817,27 +15827,62 @@ function dropFinishedCatchup(key, t) {
   fs.rmSync(t.dir, { recursive: true, force: true });
   return true;
 }
-// A play request must not race an archive transcode for the one provider
-// connection: stop this caller's (or this channel's) and wait for it to exit.
-async function stopCatchupFor(req) {
-  const owner = ownerKeyOf(req);
-  const ip = callerIpOf(req);
+// Archive spawns not yet in `transcoders` (draining, resolving server_info).
+// Stop paths mark them cancelled; spawnTranscoder checks right before ffmpeg.
+const catchupPending = new Set();
+let catchupSpawnChain = Promise.resolve();
+function cancelPendingCatchup(match) {
+  for (const p of catchupPending) if (match(p)) p.cancelled = true;
+}
+// One archive spawn at a time: each drains what the previous one started, so two
+// quick jumps can never leave two provider connections.
+function queueCatchupSpawn(id, key, owner, run) {
+  cancelPendingCatchup((p) => p.key !== key && (p.id === String(id) || p.owner === owner));
+  const pending = { id: String(id), key, owner, cancelled: false };
+  catchupPending.add(pending);
+  const out = catchupSpawnChain.then(() => {
+    if (pending.cancelled) throw catchupCancelled();
+    return run(pending);
+  }).finally(() => catchupPending.delete(pending));
+  catchupSpawnChain = out.catch(() => {});
+  return out;
+}
+function catchupCancelled() {
+  const err = new Error("catch-up superseded");
+  err.code = "CATCHUP_CANCELLED";
+  return err;
+}
+// Stop the transcodes `match` picks and wait (bounded) for their ffmpeg to exit.
+async function stopAndWait(match, reason) {
   const waits = [];
   for (const [key, t] of transcoders) {
-    if (!t.catchup) continue;
-    const mine = (req.params.mode === "live" && String(t.id) === String(req.params.id))
-      || [...(t.owners || [])].some((o) => pauseKeepalive.ownerMatchesCaller(o, owner, ip));
-    if (!mine) continue;
-    t.stopping = true;
-    if (dropFinishedCatchup(key, t)) continue;
+    if (!match(t)) continue;
+    // Between retries (or already finished) there is no process to wait for.
+    if (t.catchup && (t.respawning || t.proc.exitCode != null || t.proc.signalCode != null)) {
+      t.stopping = true;
+      transcoders.delete(key);
+      fs.rmSync(t.dir, { recursive: true, force: true });
+      continue;
+    }
+    if (t.proc.exitCode != null || t.proc.signalCode != null) continue;
     waits.push(new Promise((resolve) => { t.proc.once("exit", resolve); }));
-    stopTranscoder(t, "catchup-left");
-    // Between retries there is no process to exit.
-    if (t.respawning) { transcoders.delete(key); fs.rmSync(t.dir, { recursive: true, force: true }); waits.pop(); }
+    stopTranscoder(t, reason);
   }
   if (waits.length) await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, 3000))]);
 }
-
+function callerOwns(req) {
+  const owner = ownerKeyOf(req);
+  const ip = callerIpOf(req);
+  return (o) => pauseKeepalive.ownerMatchesCaller(o, owner, ip);
+}
+// A play request must not race an archive transcode for the one provider
+// connection: stop this caller's (or this channel's) and wait for it to exit.
+async function stopCatchupFor(req) {
+  const mine = callerOwns(req);
+  const sameChannel = (id) => req.params.mode === "live" && String(id) === String(req.params.id);
+  cancelPendingCatchup((p) => sameChannel(p.id) || mine(p.owner));
+  await stopAndWait((t) => !!t.catchup && (sameChannel(t.id) || [...(t.owners || [])].some(mine)), "catchup-left");
+}
 // Panel audio-track index (?at=) — the Nth audio stream to map. 0 (or
 // absent/invalid) = the default first track, i.e. today's behavior.
 function normalizeAudioTrack(a) {
@@ -15859,7 +15904,7 @@ async function startOrTouchTranscoder(mode, id, quality, offsetSecs = 0, audio =
   // Reuse only an ffmpeg mapping the requested track (key == mapping).
   const sameTrack = (existing?.audioTrack || 0) === audioTrack || existing?.trackReset;
   // A finished archive transcode (its playlist is complete) is reused too.
-  if (existing && sameTrack && (existing.respawning || !existing.proc.killed || existing.catchup)) {
+  if (existing && sameTrack && (existing.catchup ? !existing.stopping : existing.respawning || !existing.proc.killed)) {
     // respawning: an ffmpeg is being replaced under this same key — treat the
     // entry as live so a manifest poll mid-respawn doesn't race a second spawn
     // into the dir.
@@ -15880,9 +15925,11 @@ async function startOrTouchTranscoder(mode, id, quality, offsetSecs = 0, audio =
     err.code = "SOURCE_UNAVAILABLE";
     throw err;
   }
-  const startPromise = spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key, diskSel, null, audioTrack, false, { autoPick: autoPick && audioTrack === 0, catchup });
+  const startPromise = catchup
+    ? queueCatchupSpawn(id, key, catchup.owner, (pending) => spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key, diskSel, null, audioTrack, false, { catchup, pending }))
+    : spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key, diskSel, null, audioTrack, false, { autoPick: autoPick && audioTrack === 0 });
   transcoderInflight.set(key, startPromise);
-  startPromise.finally(() => transcoderInflight.delete(key));
+  startPromise.finally(() => transcoderInflight.delete(key)).catch(() => {}); // the caller awaits startPromise
   return startPromise;
 }
 
@@ -16179,6 +16226,12 @@ async function spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key
     );
   }
   args.push(path.join(dir, "index.m3u8"));
+  // Last check, after every await above: an archive stretch stopped or
+  // superseded meanwhile must not open a provider connection.
+  if (catchup && (respawn ? transcoders.get(key) !== respawn.entry || respawn.entry.stopping : opts.pending?.cancelled)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw catchupCancelled();
+  }
   const ffmpeg = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
   // Lower priority so a transcode yields to the API / stream proxy inside this
   // container (it does not limit other containers — the GPU path is the real fix).
