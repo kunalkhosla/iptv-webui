@@ -6088,8 +6088,11 @@ function dropUnlock(req, res) {
   res.append("Set-Cookie", `${UNLOCK_COOKIE}=; ${cookieAttrs(req, 0)}`);
 }
 // Requests that mean "something is playing" (they keep an unlock alive).
-const PLAYING_PATH_RE = /^\/api\/(stream|progress|play-event)\/|^\/api\/profile\/keepalive$/;
+// (A pause heartbeat is not playing.)
+const PLAYING_PATH_RE = /^\/api\/(stream\/(?!heartbeat$)|progress\/|play-event\/)|^\/api\/profile\/keepalive$/;
 const ADMIN_PATH_RE = /^\/api\/(admin|invites|users|panel)(\/|$)/;
+// Household actions that only a parent may trigger (reads stay open).
+const ADMIN_WRITE_RE = /^\/api\/(refresh|disk-download)(\/|$)/;
 const normPath = (req) => req.path.toLowerCase().replace(/\/+$/, "");
 const AUTOMATION_ROUTES = [
   ["GET", /^\/api\/(search|stream)\//], ["GET", /^\/api\/profiles$/], ["POST", /^\/api\/profile\/select$/],
@@ -6184,7 +6187,7 @@ app.use((req, res, next) => {
     const unlock = named && needsPin(named) ? unlockFor(req, named) : null;
     req.parentUnlocked = !!unlock;
     if (unlock && PLAYING_PATH_RE.test(normPath(req))) profileLock.touch(cookieValue(req, UNLOCK_COOKIE));
-    if (ADMIN_PATH_RE.test(normPath(req)) && !unlock) return res.status(403).json({ error: "parent_required" });
+    if (!unlock && (ADMIN_PATH_RE.test(normPath(req)) || (req.method !== "GET" && ADMIN_WRITE_RE.test(normPath(req))))) return res.status(403).json({ error: "parent_required" });
     if (named && needsPin(named) && !unlock) {
       req.profileId = null;
       req.lockedProfileId = named.id;
@@ -6865,6 +6868,8 @@ app.get("/api/bootstrap", async (req, res, next) => {
 
 const KID_CAT_RE = /\bkids?\b|\bcartoon\b|\banimat|\btoddler\b|\bbaby\b|\bfamily\b|disney|pixar|nick\s*jr|cbeebies|nickelodeon|toon/i;
 const ADULT_NAME_RE = /\b(?:adult|xxx|porn|porno|erotic|18\+|nsfw|hentai|playboy|hustler|brazzers|naked|nude|sex|onlyfans|fetish|kink|swingers?)\b|18\+/i;
+// Extra spellings seen on live channel / category names (kid playback only).
+const ADULT_LIVE_RE = /adults?\b|\+\s?18|\bxx+\b|porn|\b(?:dorcel|penthouse|vivid|redlight|red light|babestation|private tv|reality kings|bang ?bros|sexy|erox|venus)\b/i;
 
 // Pre-built home rails per profile. Mirrors what the web client's
 // renderRails() composes — Continue Watching, My List, Favorites,
@@ -9292,8 +9297,9 @@ app.post("/api/download/prepare/:mode(movie|series)/:id", async (req, res) => {
   if (!(await kidPlayAllowed(req, req.params.mode, id, req.query.series))) return res.status(403).json({ error: "not_allowed" });
   res.json(ensureDownloadJob(req.params.mode, id, currentAccount(), req.profileId));
 });
-app.get("/api/download/status/:mode(movie|series)/:id", (req, res) => {
+app.get("/api/download/status/:mode(movie|series)/:id", async (req, res) => {
   res.set("Cache-Control", "no-store");
+  if (!(await kidPlayAllowed(req, req.params.mode, String(req.params.id), req.query.series))) return res.status(403).json({ error: "not_allowed" });
   res.json(dlView(req.params.mode, String(req.params.id)));
 });
 // "Download for the trip": enqueue up to DL_BATCH_MAX titles at once. Items over
@@ -9306,7 +9312,7 @@ app.post("/api/download/prepare-batch", express.json(), async (req, res) => {
   }
   const parsed = [];
   for (const it of items) {
-    const mode = it && it.mode, id = it && it.id != null ? String(it.id) : "";
+    const mode = it && it.mode, id = it && (typeof it.id === "string" || typeof it.id === "number") ? String(it.id) : "";
     if ((mode !== "movie" && mode !== "series") || !DL_ID_RE.test(id)) return res.status(400).json({ error: "bad item" });
     parsed.push({ mode, id });
   }
@@ -9329,7 +9335,8 @@ app.get("/api/download/queue", (req, res) => {
   res.json({ items });
 });
 // The phone calls this after it has saved the file, to free server disk.
-app.delete("/api/download/cache/:mode(movie|series)/:id", (req, res) => {
+app.delete("/api/download/cache/:mode(movie|series)/:id", async (req, res) => {
+  if (!(await kidPlayAllowed(req, req.params.mode, String(req.params.id), req.query.series))) return res.status(403).json({ error: "not_allowed" });
   const k = dlKey(req.params.mode, String(req.params.id));
   if (dlPending.delete(k)) return res.json({ ok: true, cancelled: true });
   const j = dlJobs.get(k);
@@ -16621,6 +16628,14 @@ app.post("/api/transcode/stop", express.json(), (req, res) => {
 // While a PIN is set, a kid profile may only PLAY what its filtered view
 // offers: a direct link or a hand-made request is checked here too.
 async function kidPlayAllowed(req, mode, id, seriesIdRaw) {
+  try {
+    return await kidPlayCheck(req, mode, id, typeof seriesIdRaw === "string" ? seriesIdRaw : "");
+  } catch (e) {
+    console.warn(`[pin] play check failed: ${e.message}`);
+    return false;
+  }
+}
+async function kidPlayCheck(req, mode, id, seriesIdRaw) {
   const profile = findProfile(req.profileId);
   if (!profile || isAdultProfile(profile) || !pinActive(profile.ownerUserId)) return true;
   const actx = currentAccount();
@@ -16629,14 +16644,15 @@ async function kidPlayAllowed(req, mode, id, seriesIdRaw) {
   const catName = (item) => loadCategoriesFromDiskSync(mode).find((c) => String(c.category_id) === String(item.category_id))?.category_name || "";
   if (mode === "live") {
     const item = ix?.byId.get(num);
-    return !!item && !ADULT_NAME_RE.test(item.name || "") && !ADULT_NAME_RE.test(catName(item));
+    return !!item && !item.is_adult && ![item.name || "", catName(item)].some((n) => ADULT_NAME_RE.test(n) || ADULT_LIVE_RE.test(n));
   }
   const blocked = makeKidsBlocker(profile);
   const allowed = (item) => {
     if (!item) return false;
     const t = isOwnerAccount(actx) ? tmdbCache[`${mode}:${item.id}`] : null;
     let cert = effCert(t) || item.us_cert || null;
-    if (!cert && mode !== "series" && KID_CAT_RE.test(catName(item))) cert = "G";
+    const cat = catName(item);
+    if (!cert && mode !== "series" && KID_CAT_RE.test(cat) && !/\badult/i.test(`${cat} ${item.name}`)) cert = "G";
     return !blocked({ us_cert: cert });
   };
   if (mode === "movie") return allowed(ix?.byId.get(num));
@@ -16647,8 +16663,10 @@ async function kidPlayAllowed(req, mode, id, seriesIdRaw) {
   }
   // An episode: its series must be allowed AND must really contain it.
   const has = (info) => Object.values(info?.episodes || {}).some((eps) => Array.isArray(eps) && eps.some((e) => String(e.id) === String(id)));
-  if (/^\d{1,12}$/.test(String(seriesIdRaw ?? ""))) {
-    const sid = String(seriesIdRaw);
+  // No ?series= (older apps): the series this profile is in the middle of.
+  const known = Object.entries(getProfileState(req.profileId).lastEpisode || {}).find(([, e]) => String(e?.episode_id) === String(id))?.[0];
+  const sid = /^\d{1,12}$/.test(seriesIdRaw) ? seriesIdRaw : /^\d{1,12}$/.test(known || "") ? known : null;
+  if (sid) {
     if (!allowed(ix?.byId.get(Number(sid)))) return false;
     let info = cachedSeriesInfo(actx, sid);
     if (!has(info)) {
@@ -16663,7 +16681,10 @@ async function kidPlayAllowed(req, mode, id, seriesIdRaw) {
   return false;
 }
 
+// Both go into the provider URL: nothing but a plain id and extension.
+const plainStreamRef = (p) => /^\d{1,17}$/.test(p.id) && /^[A-Za-z0-9]{1,5}$/.test(p.ext);
 app.get("/api/stream/:mode(live|movie|series|disk)/:id.:ext", async (req, res) => {
+  if (!plainStreamRef(req.params)) return res.status(400).json({ error: "bad id" });
   if (!(await kidPlayAllowed(req, req.params.mode, req.params.id, req.query.series))) {
     return res.status(403).json({ error: "not_allowed" });
   }
@@ -16975,6 +16996,8 @@ function streamSubtitles(req) {
 // stream URL) so the panel URL is built correctly.
 app.get("/api/tracks/:mode(movie|series)/:id.:ext", async (req, res) => {
   res.set("Cache-Control", "no-store");
+  if (!plainStreamRef(req.params)) return res.status(400).json({ error: "bad id" });
+  if (!(await kidPlayAllowed(req, req.params.mode, req.params.id, req.query.series))) return res.status(403).json({ error: "not_allowed" });
   try {
     const { mode, id } = req.params;
     const cacheKey = `${mode}:${id}`;

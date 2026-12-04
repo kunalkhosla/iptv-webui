@@ -269,7 +269,7 @@
     font-weight: 600;
     margin-bottom: 8px;
   }
-  .add-card input[type="text"], .add-card input[type="number"] {
+  .add-card input[type="text"], .add-card input[type="number"], .add-card #pin-password {
     width: 100%;
     background: var(--bg-3);
     border: 1px solid var(--line);
@@ -497,7 +497,7 @@
       <label for="pin-profile">Adult profile</label>
       <select class="full" id="pin-profile"></select>
       <label for="pin-password">Account password</label>
-      <input type="password" id="pin-password" autocomplete="off" />
+      <input type="password" id="pin-password" autocomplete="new-password" />
       <label for="pin-new">New PIN</label>
       <input type="password" id="pin-new" inputmode="numeric" maxlength="4" autocomplete="new-password" />
       <label for="pin-again">New PIN again</label>
@@ -530,6 +530,9 @@ let allProfiles = [];
 let managing = false; // a PIN was entered to add / edit; lock again afterwards
 const isAdult = (p) => ageFromBirthYear(p.kidsBirthYear) == null;
 const lockDevice = () => fetch("/api/profile/lock", { method: "POST", keepalive: true }).catch(() => {});
+// Leaving the page, or sitting on the editor, ends a management unlock.
+let manageTimer = null;
+addEventListener("pagehide", () => { if (managing) lockDevice(); });
 
 async function loadProfiles() {
   const r = await fetch("/api/profiles");
@@ -589,11 +592,16 @@ function asParent(target, then) {
   const who = (target && target.locked && target) || adults.find((p) => p.hasPin) || adults[0];
   openPad(who, async (pin) => {
     const r = await selectProfile(who.id, pin);
-    if (r.ok) { managing = true; closePad(); then(); }
+    if (r.ok) {
+      managing = true; closePad(); then();
+      clearTimeout(manageTimer);
+      manageTimer = setTimeout(() => { document.getElementById("add-modal").hidden = true; doneManaging(); }, 2 * 60_000);
+    }
     return r;
   });
 }
 function doneManaging() {
+  clearTimeout(manageTimer);
   if (managing) { managing = false; lockDevice(); }
 }
 
@@ -665,6 +673,14 @@ function openPinSetup(id) {
   document.getElementById("pin-modal").hidden = false;
   document.getElementById("pin-password").focus();
 }
+// The saved sign-in must not fill this in for a child: where the browser can
+// mask a text field, don't present it as a password field at all.
+if (window.CSS && CSS.supports("-webkit-text-security", "disc")) {
+  const f = document.getElementById("pin-password");
+  f.type = "text"; f.autocomplete = "off"; f.spellcheck = false;
+  f.setAttribute("autocapitalize", "off");
+  f.style.webkitTextSecurity = "disc";
+}
 function syncPinRemove() {
   const p = allProfiles.find((x) => x.id === document.getElementById("pin-profile").value);
   document.getElementById("pin-remove").hidden = !(p && p.hasPin);
@@ -698,6 +714,9 @@ document.getElementById("set-pin-link").onclick = () => openPinSetup(null);
 async function pickProfile(id, pin) {
   const r = await selectProfile(id, pin);
   if (r.ok) {
+    // Chosen here: app.js need not re-lock on load.
+    managing = false;
+    sessionStorage.setItem("khouchAwake", "1");
     // Wipe per-profile localStorage so the next bootstrap starts clean.
     // Without this, app.js's loadPersisted() rehydrates the previous
     // profile's favorites / recents / watched / lastEpisode, and then
