@@ -51,3 +51,10 @@ test("mergeArchiveHistory keeps only older programmes inside the window", () => 
   assert.deepEqual(next.get("a"), [p(-5, -4), p(-3, -2), p(-2, -1), p(-1, 1)]);
   assert.equal(next.get("b").length, 1);
 });
+
+test("both catch-up routes apply the parental play gate", () => {
+  const server = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "server.js"), "utf8");
+  const routes = server.split('app.get("/api/catchup/').slice(1);
+  assert.equal(routes.length, 2);
+  for (const r of routes) assert.match(r.slice(0, 700), /kidPlayAllowed\(req, "live", req\.params\.id\)/);
+});
