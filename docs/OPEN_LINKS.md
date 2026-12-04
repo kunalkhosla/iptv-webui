@@ -6,6 +6,7 @@
 |---|---|
 | `GET /open/:type/:id` | SPA shell. Signed out: `/login?next=`; no profile: `/profile/pick?next=` (only `/open/` paths are honoured) |
 | `GET /api/open/:type/:id` | The item for the active profile; unknown and kid-blocked are the same 404; 503 while the index loads |
+| `GET /open/unlock/:id` | Approve a TV unlock (PROFILE_PIN.md); not a title |
 | `GET /.well-known/assetlinks.json` | Public. Built from `ANDROID_APP_LINKS`; 404 when unset |
 | MCP | Movie / series / disk results carry `link` when `LINK_BASE_URL` (or `MCP_PUBLIC_URL`) is set |
 | Phone app | `autoVerify` intent filter for `/open/` on its link host; needs assetlinks to match its signing certificate |

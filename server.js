@@ -6102,7 +6102,14 @@ const PROFILE_GATED_BYPASS = new Set([
   "/api/profile/lock", "/api/profile/status",
   "/api/remote/bye", // a device that just locked can still say it stopped
   "/api/streams", // viewer count for the deploy gate: no titles, no profile data
+  // Unlock from a phone: the TV is on the PIN pad and the phone may be too.
+  // Authority is the request's secret (TV) or the PIN / fingerprint key (phone).
+  "/api/unlock/request", "/api/unlock/poll", "/api/unlock/cancel",
+  "/api/unlock/pending", "/api/unlock/approve", "/api/unlock/devices",
 ]);
+// ...plus the web approval page and removing one fingerprint key.
+const PROFILE_BYPASS_RE = /^\/(open\/unlock|api\/unlock\/devices)\/[A-Za-z0-9_-]+$/;
+const profileBypass = (p) => PROFILE_GATED_BYPASS.has(p) || PROFILE_BYPASS_RE.test(p);
 
 // --- Parental PIN (docs/PROFILE_PIN.md) ---------------------------------
 // Nothing is locked until one adult profile of an account has a PIN. From then
@@ -6122,6 +6129,8 @@ const profileLock = profileLockLib.createProfileLock({
     } catch (e) { console.warn(`[pin] save failed: ${e.message}`); }
   },
 });
+const unlockLib = require("./lib/unlock");
+const approvalKeys = unlockLib.createApprovalKeys({ state: profileLock.state, save: () => profileLock.persist() });
 const isAdultProfile = (p) => !!p && kidAgeFromProfile(p) === null;
 const pinProfilesOf = (userId) => profiles.profiles.filter((p) => p.ownerUserId === userId && p.pin && isAdultProfile(p));
 const pinActive = (userId) => pinProfilesOf(userId).length > 0;
@@ -6255,7 +6264,7 @@ app.use((req, res, next) => {
     if (named && needsPin(named) && !unlock) {
       req.profileId = null;
       req.lockedProfileId = named.id;
-      if (PROFILE_GATED_BYPASS.has(req.path)) return runNext();
+      if (profileBypass(req.path)) return runNext();
       if (req.method === "PUT" && /^\/api\/profiles\/[^/]+\/pin$/.test(req.path)) return runNext();
       if ((req.headers.accept || "").includes("text/html")) {
         return res.redirect(302, req.path.startsWith("/open/")
@@ -6277,7 +6286,7 @@ app.use((req, res, next) => {
     if (refreshSession) setProfileCookie(req, res, cookieProfileId);
     return runNext();
   }
-  if (PROFILE_GATED_BYPASS.has(req.path)) return runNext();
+  if (profileBypass(req.path)) return runNext();
   if (req.method === "PUT" && /^\/api\/profiles\/[^/]+\/pin$/.test(req.path)) return runNext();
   const wantsHtml = (req.headers.accept || "").includes("text/html");
   // A title link survives the profile pick.
@@ -6475,17 +6484,8 @@ app.post("/api/profile/select", express.json(), (req, res) => {
     if (pin === undefined || pin === null || pin === "") {
       if (!unlockFor(req, p)) return res.status(403).json({ error: "pin_required", locked: true });
     } else {
-      const key = `pin:${req.user.id}`;
-      const wait = profileLock.waitMs(key);
-      if (wait) return pinThrottled(res, wait);
-      const owner = profileLockLib.validPin(pin) ? pinsFor(p).find((o) => verifyPassword(pin, o.pin.hash)) : null;
-      if (!owner) {
-        const next = profileLock.fail(key);
-        console.log(`[pin] wrong PIN for ${p.id}`);
-        if (next) return pinThrottled(res, next);
-        return res.status(403).json({ error: "wrong_pin", locked: true });
-      }
-      profileLock.succeed(key);
+      const owner = checkPin(req, res, p, pin);
+      if (!owner) return;
       dropUnlock(req, res);
       token = profileLock.issue({ userId: req.user.id, profileId: p.id, pinOwner: owner.id, v: owner.pin.v });
       setUnlockCookie(req, res, token);
@@ -6499,11 +6499,137 @@ app.post("/api/profile/select", express.json(), (req, res) => {
   }
   res.redirect(302, "/");
 });
+// The adult PIN that opens [p], with the shared wrong-try back-off. Answers
+// the refusal itself and returns null.
+function checkPin(req, res, p, pin) {
+  const key = `pin:${req.user.id}`;
+  const wait = profileLock.waitMs(key);
+  if (wait) { pinThrottled(res, wait); return null; }
+  const owner = profileLockLib.validPin(pin) ? pinsFor(p).find((o) => verifyPassword(pin, o.pin.hash)) : null;
+  if (!owner) {
+    const next = profileLock.fail(key);
+    console.log(`[pin] wrong PIN for ${p.id}`);
+    if (next) pinThrottled(res, next);
+    else res.status(403).json({ error: "wrong_pin", locked: true });
+    return null;
+  }
+  profileLock.succeed(key);
+  return owner;
+}
 function pinThrottled(res, waitMs) {
   const retryAfter = Math.ceil(waitMs / 1000);
   res.set("Retry-After", String(retryAfter));
   return res.status(429).json({ error: "pin_wait", retryAfter, locked: true });
 }
+
+// --- Unlock a TV's PIN screen from a phone (docs/PROFILE_PIN.md) ----------
+// A TV asks (and alone holds pollSecret); a phone approves with the adult PIN
+// or a fingerprint-gated key; only the asking TV then gets the unlock cookie.
+const unlockRequests = unlockLib.createUnlockRequests();
+const unlockJson = express.json({ limit: "2kb" });
+const noStore = (res) => res.set("Cache-Control", "no-store");
+// The PIN profile of this login that [id] names, or null.
+function lockedProfileOf(req, id) {
+  const p = findProfile(String(id || ""));
+  return p && p.ownerUserId === req.user.id && needsPin(p) ? p : null;
+}
+const unlockGone = (res) => res.status(410).json({ error: "gone" });
+
+app.post("/api/unlock/request", unlockJson, (req, res) => {
+  noStore(res);
+  const p = lockedProfileOf(req, req.body?.profileId);
+  if (!p) return res.status(404).json({ error: "not_locked" });
+  const r = unlockRequests.create({ userId: req.user.id, profileId: p.id, name: req.body.name });
+  if (!r) return res.status(429).json({ error: "too_many" });
+  const base = (LINK_BASE_URL || `${req.protocol}://${req.get("host")}`).replace(/\/+$/, "");
+  res.json({ ...r, url: `${base}/open/unlock/${r.requestId}` });
+});
+
+// The asking TV. On approval this answer carries the unlock, once.
+app.post("/api/unlock/poll", unlockJson, (req, res) => {
+  noStore(res);
+  const r = unlockRequests.claim(req.user.id, req.body?.requestId, req.body?.pollSecret);
+  if (!r) return unlockGone(res);
+  if (!r.grant) return res.json({ status: "pending" });
+  const p = lockedProfileOf(req, r.profileId);
+  // A PIN changed since the approval voids it.
+  if (!p || !pinsFor(p).some((o) => o.id === r.grant.pinOwner && o.pin.v === r.grant.v)) return unlockGone(res);
+  dropUnlock(req, res);
+  setUnlockCookie(req, res, profileLock.issue({ userId: req.user.id, profileId: p.id, ...r.grant }));
+  setProfileCookie(req, res, p.id);
+  console.log(`[pin] ${p.id} unlocked from a phone`);
+  res.json({ status: "approved" });
+});
+
+app.post("/api/unlock/cancel", unlockJson, (req, res) => {
+  unlockRequests.cancel(req.user.id, req.body?.requestId, req.body?.pollSecret);
+  res.json({ ok: true });
+});
+
+// What a phone can approve. A kid profile is shown nothing unless it names
+// one request (a scanned code); approving still takes the PIN.
+app.get("/api/unlock/pending", (req, res) => {
+  noStore(res);
+  const id = typeof req.query.id === "string" ? req.query.id : null;
+  const current = findProfile(req.profileId || req.lockedProfileId);
+  const hidden = !id && current && !isAdultProfile(current);
+  const requests = (hidden ? [] : unlockRequests.list(req.user.id))
+    .filter((r) => (!id || r.id === id) && lockedProfileOf(req, r.profileId))
+    .map((r) => {
+      const p = findProfile(r.profileId);
+      return { requestId: r.id, code: r.code, name: r.name, profileId: p.id, profileNick: p.nick, expiresIn: unlockRequests.secondsLeft(r) };
+    });
+  res.json({ pinActive: pinActive(req.user.id), requests });
+});
+
+// { requestId, pin } or { requestId, keyId, signature }. Never unlocks the caller.
+app.post("/api/unlock/approve", unlockJson, (req, res) => {
+  noStore(res);
+  const r = unlockRequests.open(req.user.id, req.body?.requestId);
+  const p = r && lockedProfileOf(req, r.profileId);
+  if (!p) return unlockGone(res);
+  const { pin, keyId, signature } = req.body;
+  if (keyId !== undefined) {
+    const key = approvalKeys.get(req.user.id, keyId);
+    const owner = key && pinsFor(p).find((o) => o.id === key.pinOwner && o.pin.v === key.v);
+    if (!owner) {
+      // Dead (PIN changed): the phone forgets it. Alive but for another PIN: keep it.
+      const alive = key && findProfile(key.pinOwner)?.pin?.v === key.v;
+      return res.status(403).json({ error: alive ? "key_not_for_profile" : "unknown_key" });
+    }
+    if (!approvalKeys.verify(key, r.id, r.profileId, signature)) return res.status(403).json({ error: "bad_signature" });
+    unlockRequests.approve(r, { pinOwner: owner.id, v: owner.pin.v });
+  } else {
+    const owner = checkPin(req, res, p, pin);
+    if (!owner) return;
+    unlockRequests.approve(r, { pinOwner: owner.id, v: owner.pin.v });
+  }
+  console.log(`[pin] unlock of ${p.id} approved by ${keyId !== undefined ? "fingerprint key" : "PIN"}`);
+  res.json({ ok: true });
+});
+
+// Register a phone's fingerprint key. Takes the PIN itself, every time.
+app.post("/api/unlock/devices", unlockJson, (req, res) => {
+  noStore(res);
+  const p = lockedProfileOf(req, req.body?.profileId);
+  if (!p) return res.status(404).json({ error: "not_locked" });
+  const owner = checkPin(req, res, p, req.body.pin);
+  if (!owner) return;
+  const keyId = approvalKeys.add({ userId: req.user.id, pinOwner: owner.id, v: owner.pin.v, publicKey: req.body.publicKey, name: req.body.name });
+  if (!keyId) return res.status(400).json({ error: "bad key" });
+  console.log(`[pin] fingerprint key added for ${owner.id}`);
+  res.json({ keyId });
+});
+app.get("/api/unlock/devices", (req, res) => {
+  noStore(res);
+  if (!req.parentUnlocked) return res.status(403).json({ error: "parent_required" });
+  res.json({ devices: approvalKeys.list(req.user.id) });
+});
+// Its id is known only to that phone and to an unlocked adult's list.
+app.delete("/api/unlock/devices/:keyId", (req, res) => {
+  approvalKeys.remove(req.user.id, req.params.keyId);
+  res.json({ ok: true });
+});
 
 // Set, change or remove a profile's PIN ({ password, pin }; pin null removes).
 // Only the typed account password authorises it (also the forgot-PIN path):
@@ -6530,6 +6656,7 @@ app.put("/api/profiles/:id/pin", express.json({ limit: "1kb" }), (req, res) => {
     p.pin = { hash: hashPassword(pin), v: crypto.randomBytes(8).toString("hex") };
   }
   saveProfilesToDisk();
+  approvalKeys.removeForOwner(p.id);
   profileLock.succeed(`pin:${req.user.id}`);
   console.log(`[pin] ${pin === null ? "removed" : "set"} for ${p.id}`);
   res.json({ ok: true, hasPin: !!p.pin, locked: needsPin(p) });
@@ -6799,6 +6926,12 @@ function sendSpaShell(res) {
 // full filename).
 app.get(["/", "/index.html"], (_req, res) => sendSpaShell(res));
 
+// The web fallback for a scanned unlock code.
+app.get("/open/unlock/:id", (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.set("X-Frame-Options", "DENY");
+  res.sendFile(path.join(__dirname, "public", "unlock.html"));
+});
 // Title links: the web app resolves /open/... client-side via /api/open.
 app.get("/open/:type/:id", (_req, res) => sendSpaShell(res));
 app.get("/.well-known/assetlinks.json", (_req, res) => {

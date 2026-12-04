@@ -32,6 +32,34 @@ never interrupt playback on a lapse; they show the picker once nothing plays.
 PINs are scrypt hashes on the profile record. Five wrong tries start a doubling
 wait (1 min to 1 h), counted per account.
 
+## Unlock from a phone
+
+The TV's PIN pad also shows a QR code and a 4-letter code. A phone on the same
+login approves it; only the TV that asked gets the unlock.
+
+| Call | Who | Notes |
+|---|---|---|
+| `POST /api/unlock/request {profileId, name}` | TV | `{requestId, pollSecret, code, url, expiresIn}`. 2 min, memory only. `url` = `<LINK_BASE_URL or request origin>/open/unlock/<requestId>` |
+| `POST /api/unlock/poll {requestId, pollSecret}` | TV | `pending`, or `approved` once, with the unlock and profile cookies. 410 `gone` |
+| `POST /api/unlock/cancel {requestId, pollSecret}` | TV | |
+| `GET /api/unlock/pending[?id=]` | phone | Open requests (id, code, TV name, profile). A kid profile gets none unless it names one |
+| `POST /api/unlock/approve {requestId, pin}` or `{requestId, keyId, signature}` | phone / web | Never unlocks the caller. PIN: same checks and back-off as the pad. 403 `wrong_pin` / `unknown_key` / `key_not_for_profile` / `bad_signature`, 410 `gone` |
+| `POST /api/unlock/devices {profileId, pin, publicKey, name}` | phone | Registers a fingerprint key (EC P-256, SPKI base64). `{keyId}` |
+| `GET /api/unlock/devices`, `DELETE /api/unlock/devices/:keyId` | unlocked adult / that phone | |
+
+- `pollSecret` is never in the QR code or the pending list, so seeing or scanning
+  a request gives nothing.
+- The code is not reused for 10 minutes, so another device cannot make a request
+  that carries the code on the TV. The person approving compares the codes; the
+  TV name is whatever the asking device said.
+- The signature is SHA256withECDSA over `khouch-unlock-v1\n<requestId>\n<profileId>`.
+  The private key stays in the phone's Android Keystore: biometric (strong) on
+  every use, invalidated by a new fingerprint enrolment.
+- Setting, changing or removing a PIN deletes the keys it authorised and voids
+  approvals not yet collected.
+- Any fingerprint registered on that phone can use the key, a child's included.
+- `/open/unlock/<id>` is the web fallback (`public/unlock.html`, PIN only).
+
 ## Unattended players
 
 `AUTOMATION_PASSWORD` (env, 24+ chars) is accepted instead of the account
