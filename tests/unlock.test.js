@@ -46,6 +46,18 @@ test("codes do not repeat within the hold, and creation is capped", () => {
   assert.equal(ask(r), null);
 });
 
+test("a name cannot quote another request's code or hide characters", () => {
+  const { r } = mk();
+  const tv = ask(r);
+  const spaced = tv.code.toLowerCase().split("").join(" ");
+  for (const name of [`Den TV ${tv.code}`, `Den ${spaced}`]) {
+    const q = r.create({ userId: "u1", profileId: "p1", name });
+    assert.equal(r.open("u1", q.requestId).name, "TV");
+  }
+  const q = r.create({ userId: "u1", profileId: "p1", name: "Den\u202e \u0422V" });
+  assert.equal(r.open("u1", q.requestId).name, "Den V");
+});
+
 test("a fingerprint key approves only what it signed, and dies with its PIN", () => {
   const keys = u.createApprovalKeys({ state: {} });
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });

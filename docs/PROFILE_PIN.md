@@ -51,7 +51,10 @@ login approves it; only the TV that asked gets the unlock.
   a request gives nothing.
 - The code is not reused for 10 minutes, so another device cannot make a request
   that carries the code on the TV. The person approving compares the codes; the
-  TV name is whatever the asking device said.
+  TV name is whatever the asking device said (printable ASCII, and it may not
+  quote a code).
+- Any signed-in device can use up the open-request limit and so hide the QR code;
+  the PIN pad keeps working.
 - The signature is SHA256withECDSA over `khouch-unlock-v1\n<requestId>\n<profileId>`.
   The private key stays in the phone's Android Keystore: biometric (strong) on
   every use, invalidated by a new fingerprint enrolment.
