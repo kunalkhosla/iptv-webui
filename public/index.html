@@ -22,6 +22,7 @@
 <script defer src="/rescue-logic.js"></script>
 <script defer src="/pause-keepalive.js"></script>
 <script defer src="/app.js"></script>
+<script defer src="/extras.js"></script>
 </head>
 <body>
 <div id="error-banner" hidden role="alert"></div>
@@ -148,6 +149,10 @@
         <span>Set a PIN…</span>
         <span class="settings-hint">Keep kids out of adult profiles</span>
       </button>
+      <button class="settings-item" data-action="match-alerts">
+        <span>Match alerts…</span>
+        <span class="settings-hint">Teams and events to follow</span>
+      </button>
       <button class="settings-item" data-action="switch-profile">
         <span>Switch profile…</span>
         <span class="settings-hint" id="settings-profile-hint"></span>
@@ -186,6 +191,7 @@
       <div class="guide-toolbar">
         <h2>TV Guide</h2>
         <span class="guide-meta" id="guide-meta"></span>
+        <button id="guide-matches-btn" type="button">Match alerts</button>
         <button id="guide-reminders-btn" type="button" title="My reminders">Reminders<span id="guide-reminders-count" class="rem-count" hidden></span></button>
         <button id="guide-top-btn" type="button" title="Scroll to top">↑ Top</button>
       </div>
