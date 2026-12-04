@@ -6064,6 +6064,7 @@ const PROFILE_GATED_BYPASS = new Set([
   "/profile", "/profile/", "/profile/pick", "/profile/pick/",
   "/api/profiles", "/api/profile/select", "/api/logout",
   "/api/profile/lock", "/api/profile/status",
+  "/api/streams", // viewer count for the deploy gate: no titles, no profile data
 ]);
 
 // --- Parental PIN (docs/PROFILE_PIN.md) ---------------------------------
