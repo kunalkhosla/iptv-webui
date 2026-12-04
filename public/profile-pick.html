@@ -197,6 +197,32 @@
   .footer a { color: var(--fg-dim); text-decoration: none; }
   .footer a:hover { color: var(--accent); }
 
+  .profile .pin-badge {
+    position: absolute; top: 6px; left: 6px;
+    background: rgba(0,0,0,0.65); color: var(--accent-2);
+    border: 1px solid rgba(212,165,68,0.5); border-radius: 999px;
+    padding: 2px 7px; font-size: 9px; letter-spacing: 0.1em; font-weight: 600;
+  }
+  .linklike { background: none; border: 0; padding: 0; margin-right: 22px; color: var(--accent); cursor: pointer; font: inherit; letter-spacing: inherit; text-transform: inherit; }
+  #pad-modal, #pin-modal { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 20px; }
+  #pad-modal[hidden], #pin-modal[hidden] { display: none; }
+  #pad-modal::before, #pin-modal::before { content: ""; position: absolute; inset: 0; background: rgba(0,0,0,0.82); backdrop-filter: blur(6px); }
+  .pad-card { text-align: center; width: min(320px, 100%); }
+  .pad-dots { display: flex; justify-content: center; gap: 14px; margin: 4px 0 14px; }
+  .pad-dots span { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--fg-dim); }
+  .pad-dots span.on { background: var(--accent); border-color: var(--accent); }
+  .pad-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .pad-keys button { background: var(--bg-3); border: 1px solid var(--line); color: var(--fg); border-radius: 10px; height: 58px; font: inherit; font-size: 22px; cursor: pointer; }
+  .pad-keys button.word { font-size: 13px; }
+  .pad-keys button:focus-visible, .pad-keys button:hover { border-color: var(--accent); }
+  .pin-msg { min-height: 20px; margin: 10px 0; color: var(--accent); font-size: 12.5px; }
+  .add-card input[type="password"], .add-card select.full {
+    width: 100%; background: var(--bg-3); border: 1px solid var(--line); color: var(--fg);
+    border-radius: 6px; padding: 10px 12px; font: inherit; font-size: 14px; outline: none; margin-bottom: 16px;
+  }
+  #add-pin-row { margin-top: 14px; }
+  .add-card { max-height: calc(100vh - 40px); overflow-y: auto; }
+
   /* Add / edit profile modal */
   #add-modal {
     position: fixed; inset: 0;
@@ -396,13 +422,16 @@
     <h1>Select a profile</h1>
     <p class="subtitle">Your favorites, watch progress, and filters travel with the profile.</p>
     <div class="profile-grid" id="grid"></div>
-    <div class="footer"><a href="/api/logout" id="signout-link">Sign out</a></div>
+    <div class="footer">
+      <button type="button" class="linklike" id="set-pin-link">Set a PIN</button>
+      <a href="/api/logout" id="signout-link">Sign out</a>
+    </div>
   </div>
 
   <div id="add-modal" hidden>
     <div class="add-card">
       <h2 id="modal-title">Add profile</h2>
-      <p id="modal-subtitle">Profiles are not password-protected.</p>
+      <p id="modal-subtitle"></p>
       <label>Nickname</label>
       <input type="text" id="new-nick" maxlength="32" autocomplete="off" placeholder="Your name" />
       <label>Pick a portrait</label>
@@ -434,6 +463,9 @@
         </div>
         <p class="kids-hint">After that many episodes in a row with nobody touching the remote, the next one waits behind "Still watching?".</p>
       </div>
+      <div class="add-foot" id="add-pin-row">
+        <button id="add-pin" type="button">Set a PIN</button>
+      </div>
       <div class="add-foot">
         <button id="add-delete" type="button" class="danger" hidden>Delete profile</button>
         <span style="flex:1"></span>
@@ -441,6 +473,43 @@
         <button id="add-save" type="button" class="primary">Create profile</button>
       </div>
     </div>
+  </div>
+
+  <div id="pad-modal" hidden>
+    <div class="add-card pad-card" role="dialog" aria-labelledby="pad-title">
+      <h2 id="pad-title">Enter PIN</h2>
+      <p id="pad-subtitle"></p>
+      <div class="pad-dots" id="pad-dots"><span></span><span></span><span></span><span></span></div>
+      <div class="pin-msg" id="pad-msg" role="alert"></div>
+      <div class="pad-keys" id="pad-keys"></div>
+      <div class="add-foot" style="margin-top:14px">
+        <button id="pad-forgot" type="button">Forgot PIN?</button>
+        <span style="flex:1"></span>
+        <button id="pad-cancel" type="button">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="pin-modal" hidden>
+    <form class="add-card" id="pin-form" autocomplete="off">
+      <h2>Profile PIN</h2>
+      <p>A 4-digit PIN for an adult profile. Once one is set, every adult profile asks for a PIN; kid profiles stay open. Setting, changing or removing it needs the account password.</p>
+      <label for="pin-profile">Adult profile</label>
+      <select class="full" id="pin-profile"></select>
+      <label for="pin-password">Account password</label>
+      <input type="password" id="pin-password" autocomplete="off" />
+      <label for="pin-new">New PIN</label>
+      <input type="password" id="pin-new" inputmode="numeric" maxlength="4" autocomplete="new-password" />
+      <label for="pin-again">New PIN again</label>
+      <input type="password" id="pin-again" inputmode="numeric" maxlength="4" autocomplete="new-password" />
+      <div class="pin-msg" id="pin-msg" role="alert"></div>
+      <div class="add-foot">
+        <button id="pin-remove" type="button" class="danger">Remove PIN</button>
+        <span style="flex:1"></span>
+        <button id="pin-cancel" type="button">Cancel</button>
+        <button type="submit" class="primary">Save PIN</button>
+      </div>
+    </form>
   </div>
 
 <script src="/theatre-portraits.js"></script>
@@ -457,9 +526,15 @@ function ageFromBirthYear(year) {
   return Math.max(0, CURRENT_YEAR - year);
 }
 
+let allProfiles = [];
+let managing = false; // a PIN was entered to add / edit; lock again afterwards
+const isAdult = (p) => ageFromBirthYear(p.kidsBirthYear) == null;
+const lockDevice = () => fetch("/api/profile/lock", { method: "POST", keepalive: true }).catch(() => {});
+
 async function loadProfiles() {
   const r = await fetch("/api/profiles");
   const d = await r.json();
+  allProfiles = d.profiles || [];
   totalProfiles = (d.profiles || []).length;
   const grid = document.getElementById("grid");
   grid.innerHTML = "";
@@ -477,32 +552,151 @@ async function loadProfiles() {
     tile.innerHTML = `
       <div class="avatar"><div class="tp-avatar">${TheatrePortraits.svg(portraitId)}</div></div>
       ${kidBadge}
+      ${p.locked ? `<div class="pin-badge">PIN</div>` : ""}
       <div class="nick">${escapeHtml(p.nick)}</div>
       <button class="edit" type="button" aria-label="Edit ${escapeHtml(p.nick)}" title="Edit">✎</button>
     `;
     tile.onclick = (e) => {
       if (e.target.closest(".edit")) return;
-      pickProfile(p.id);
+      if (p.locked) openPad(p, (pin) => pickProfile(p.id, pin));
+      else pickProfile(p.id);
     };
     tile.querySelector(".edit").onclick = (e) => {
       e.stopPropagation();
-      openEditModal(p);
+      asParent(p, () => openEditModal(p));
     };
     grid.appendChild(tile);
   }
   const add = document.createElement("button");
   add.className = "profile add";
   add.innerHTML = `<div class="avatar">+</div><div class="nick">Add profile</div>`;
-  add.onclick = openAddModal;
+  add.onclick = () => asParent(null, openAddModal);
   grid.appendChild(add);
 }
 
-async function pickProfile(id) {
-  const r = await fetch("/api/profile/select", {
+function selectProfile(id, pin) {
+  return fetch("/api/profile/select", {
     method: "POST",
     headers: { "Content-Type": "application/json", "Accept": "application/json" },
-    body: JSON.stringify({ id }),
+    body: JSON.stringify(pin ? { id, pin } : { id }),
   });
+}
+
+// Adding / editing / deleting takes an adult PIN once one is set.
+function asParent(target, then) {
+  const adults = allProfiles.filter((p) => p.locked);
+  if (!adults.length) return then();
+  const who = (target && target.locked && target) || adults.find((p) => p.hasPin) || adults[0];
+  openPad(who, async (pin) => {
+    const r = await selectProfile(who.id, pin);
+    if (r.ok) { managing = true; closePad(); then(); }
+    return r;
+  });
+}
+function doneManaging() {
+  if (managing) { managing = false; lockDevice(); }
+}
+
+// ── PIN pad ───────────────────────────────────────────────────────────
+let padPin = "", padSubmit = null, padProfile = null, padBusy = false;
+function paintPad() {
+  [...document.getElementById("pad-dots").children].forEach((d, i) => d.classList.toggle("on", i < padPin.length));
+}
+function openPad(profile, submit) {
+  padPin = ""; padSubmit = submit; padProfile = profile; padBusy = false;
+  document.getElementById("pad-subtitle").textContent = profile.hasPin
+    ? `PIN for ${profile.nick}` : `${profile.nick} opens with an adult PIN`;
+  document.getElementById("pad-msg").textContent = "";
+  paintPad();
+  document.getElementById("pad-modal").hidden = false;
+  document.querySelector("#pad-keys button").focus();
+}
+function closePad() { document.getElementById("pad-modal").hidden = true; padSubmit = null; padPin = ""; }
+async function padKey(k) {
+  if (padBusy || !padSubmit) return;
+  if (k === "del") padPin = padPin.slice(0, -1);
+  else if (padPin.length < 4) padPin += k;
+  paintPad();
+  if (padPin.length < 4) return;
+  padBusy = true;
+  const r = await padSubmit(padPin);
+  padBusy = false;
+  padPin = ""; paintPad();
+  if (!r || r.ok) return;
+  document.getElementById("pad-msg").textContent = await pinError(r);
+}
+async function pinError(r) {
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 429) {
+    const s = d.retryAfter || 60;
+    return `Too many tries. Wait ${s >= 120 ? Math.ceil(s / 60) + " minutes" : s + " seconds"}.`;
+  }
+  return ({ wrong_pin: "Wrong PIN", wrong_password: "Wrong account password" })[d.error] || d.error || "Something went wrong";
+}
+for (const k of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "del"]) {
+  const b = document.createElement(k ? "button" : "span");
+  if (k) {
+    b.type = "button";
+    b.textContent = k === "del" ? "Delete" : k;
+    if (k === "del") b.className = "word";
+    b.onclick = () => padKey(k);
+  }
+  document.getElementById("pad-keys").appendChild(b);
+}
+document.addEventListener("keydown", (e) => {
+  if (document.getElementById("pad-modal").hidden || !document.getElementById("pin-modal").hidden) return;
+  if (/^[0-9]$/.test(e.key)) padKey(e.key);
+  else if (e.key === "Backspace") padKey("del");
+  else if (e.key === "Escape") closePad();
+});
+document.getElementById("pad-cancel").onclick = closePad;
+document.getElementById("pad-forgot").onclick = () => { const p = padProfile; closePad(); openPinSetup(p.hasPin ? p.id : null); };
+
+// ── Set / change / remove a PIN (account password) ────────────────────
+function openPinSetup(id) {
+  const adults = allProfiles.filter(isAdult);
+  if (!adults.length) return;
+  const sel = document.getElementById("pin-profile");
+  sel.innerHTML = adults.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.nick)}${p.hasPin ? " (has a PIN)" : ""}</option>`).join("");
+  sel.value = adults.some((p) => p.id === id) ? id : (adults.find((p) => p.hasPin) || adults[0]).id;
+  for (const f of ["pin-password", "pin-new", "pin-again"]) document.getElementById(f).value = "";
+  document.getElementById("pin-msg").textContent = "";
+  syncPinRemove();
+  document.getElementById("pin-modal").hidden = false;
+  document.getElementById("pin-password").focus();
+}
+function syncPinRemove() {
+  const p = allProfiles.find((x) => x.id === document.getElementById("pin-profile").value);
+  document.getElementById("pin-remove").hidden = !(p && p.hasPin);
+}
+document.getElementById("pin-profile").onchange = syncPinRemove;
+async function savePin(pin) {
+  const id = document.getElementById("pin-profile").value;
+  const r = await fetch(`/api/profiles/${encodeURIComponent(id)}/pin`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "Accept": "application/json" },
+    body: JSON.stringify({ password: document.getElementById("pin-password").value, pin }),
+  });
+  if (!r.ok) { document.getElementById("pin-msg").textContent = await pinError(r); return; }
+  document.getElementById("pin-password").value = "";
+  document.getElementById("pin-modal").hidden = true;
+  await lockDevice();
+  loadProfiles();
+}
+document.getElementById("pin-form").onsubmit = (e) => {
+  e.preventDefault();
+  const a = document.getElementById("pin-new").value, b = document.getElementById("pin-again").value;
+  const msg = document.getElementById("pin-msg");
+  if (!/^\d{4}$/.test(a)) { msg.textContent = "The PIN is 4 digits."; return; }
+  if (a !== b) { msg.textContent = "The two PINs don't match."; return; }
+  savePin(a);
+};
+document.getElementById("pin-remove").onclick = () => savePin(null);
+document.getElementById("pin-cancel").onclick = () => { document.getElementById("pin-modal").hidden = true; };
+document.getElementById("set-pin-link").onclick = () => openPinSetup(null);
+
+async function pickProfile(id, pin) {
+  const r = await selectProfile(id, pin);
   if (r.ok) {
     // Wipe per-profile localStorage so the next bootstrap starts clean.
     // Without this, app.js's loadPersisted() rehydrates the previous
@@ -523,7 +717,11 @@ async function pickProfile(id) {
     const next = q.get("next");
     location.href = next && /^\/open\/(movie|series|disk)\/\d{1,17}\/?$/.test(next) ? next
       : (from && ["live","movie","series"].includes(from)) ? `/${from}/` : "/";
+  } else if (r.status === 403 && !pin) {
+    const p = allProfiles.find((x) => x.id === id);
+    if (p) openPad(p, (entered) => pickProfile(id, entered));
   }
+  return r;
 }
 
 function paintPortraitGrid() {
@@ -577,8 +775,8 @@ document.getElementById("ap-stop").onchange = () => { autoplayTouched = true; };
 function openAddModal() {
   editingId = null;
   document.getElementById("modal-title").textContent = "Add profile";
-  document.getElementById("modal-subtitle").textContent =
-    "Pick a character. Profiles are not password-protected.";
+  document.getElementById("modal-subtitle").textContent = "Pick a character.";
+  document.getElementById("add-pin-row").hidden = true;
   document.getElementById("new-nick").value = "";
   document.getElementById("add-save").textContent = "Create profile";
   document.getElementById("add-delete").hidden = true;
@@ -607,6 +805,8 @@ function openEditModal(profile) {
   document.getElementById("kids-birth-year").value = isKid ? profile.kidsBirthYear : "";
   // A custom setting counts as touched: it stays put across a kid toggle.
   autoplayTouched = !!(profile.autoplay && profile.autoplay.custom);
+  document.getElementById("add-pin-row").hidden = !isAdult(profile);
+  document.getElementById("add-pin").textContent = profile.hasPin ? "Change or remove PIN" : "Set a PIN";
   syncKidsAgeRow();
   if (profile.autoplay) setAutoplayFields(profile.autoplay);
   selectedPortrait = TheatrePortraits.resolve(profile);
@@ -617,6 +817,12 @@ function openEditModal(profile) {
 
 document.getElementById("add-cancel").onclick = () => {
   document.getElementById("add-modal").hidden = true;
+  doneManaging();
+};
+document.getElementById("add-pin").onclick = () => {
+  document.getElementById("add-modal").hidden = true;
+  doneManaging();
+  openPinSetup(editingId);
 };
 document.getElementById("add-save").onclick = async () => {
   const nick = document.getElementById("new-nick").value.trim();
@@ -642,6 +848,7 @@ document.getElementById("add-save").onclick = async () => {
   });
   if (r.ok) {
     document.getElementById("add-modal").hidden = true;
+    doneManaging();
     loadProfiles();
   }
 };
@@ -651,6 +858,7 @@ document.getElementById("add-delete").onclick = async () => {
   const r = await fetch(`/api/profiles/${encodeURIComponent(editingId)}`, { method: "DELETE" });
   if (r.ok) {
     document.getElementById("add-modal").hidden = true;
+    doneManaging();
     loadProfiles();
   } else {
     alert("Couldn't delete that profile.");
@@ -666,7 +874,15 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
 
-loadProfiles();
+// Coming here is "switch profile": whatever was unlocked locks again.
+lockDevice().then(loadProfiles).then(() => {
+  const q = new URLSearchParams(location.search);
+  if (q.get("setpin") !== null) openPinSetup(q.get("setpin"));
+  else if (q.get("select")) {
+    const p = allProfiles.find((x) => x.id === q.get("select"));
+    if (p && p.locked) openPad(p, (pin) => pickProfile(p.id, pin));
+  }
+});
 </script>
 </body>
 </html>

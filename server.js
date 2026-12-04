@@ -5863,6 +5863,36 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const SESSION_REFRESH_MS = 7 * 24 * 60 * 60 * 1000; // re-issue when >7 days old
 const SESSION_COOKIE = "khouch_session";
 
+// A separate credential for unattended players (Home Assistant) that cannot
+// type a profile PIN: AUTOMATION_PASSWORD, accepted in place of the account
+// password. Its sessions skip the PIN but reach only search + play
+// (AUTOMATION_ROUTES). Unset = off. See docs/PROFILE_PIN.md.
+const AUTOMATION_PASSWORD = String(process.env.AUTOMATION_PASSWORD || "").length >= 24 ? process.env.AUTOMATION_PASSWORD : "";
+function isAutomationPassword(plain) {
+  if (!AUTOMATION_PASSWORD) return false;
+  const h = (v) => crypto.createHash("sha256").update(String(v)).digest();
+  return crypto.timingSafeEqual(h(plain), h(AUTOMATION_PASSWORD));
+}
+function signAutomationSession(userId, epoch, issuedAt) {
+  return crypto.createHmac("sha256", PROXY_SECRET)
+    .update(`automation:${AUTOMATION_PASSWORD}:${userId}:${epoch}:${issuedAt}`)
+    .digest("hex").slice(0, 32);
+}
+function makeAutomationToken(user) {
+  const epoch = user.tokenEpoch || 0;
+  const issuedAt = Date.now();
+  return `${user.id}.${epoch}.${issuedAt}.${signAutomationSession(user.id, epoch, issuedAt)}`;
+}
+function verifyAutomationToken(token) {
+  if (!AUTOMATION_PASSWORD || !token) return null;
+  const [userId, epochStr, issuedAtStr, sig, extra] = String(token).split(".");
+  if (!sig || extra !== undefined) return null;
+  const epoch = Number(epochStr), issuedAt = Number(issuedAtStr);
+  if (!Number.isFinite(epoch) || !Number.isFinite(issuedAt) || Date.now() - issuedAt > SESSION_TTL_MS) return null;
+  const user = getUserById(userId);
+  if (!user || (user.tokenEpoch || 0) !== epoch) return null;
+  return sig === signAutomationSession(userId, epoch, issuedAt) ? user : null;
+}
 function signSession(userId, epoch, issuedAt) {
   return crypto.createHmac("sha256", PROXY_SECRET)
     .update(`${userId}:${epoch}:${issuedAt}`)
@@ -5978,6 +6008,7 @@ function verifyBasicAuth(req) {
   if (idx < 0) return null;
   const user = getUserByUsername(decoded.slice(0, idx));
   if (!user) return null;
+  if (isAutomationPassword(decoded.slice(idx + 1))) { req.automation = true; return user; }
   if (!verifyPassword(decoded.slice(idx + 1), user.passwordHash)) return null;
   return user;
 }
@@ -6006,7 +6037,65 @@ const PUBLIC_PATHS = new Set([
 const PROFILE_GATED_BYPASS = new Set([
   "/profile", "/profile/", "/profile/pick", "/profile/pick/",
   "/api/profiles", "/api/profile/select", "/api/logout",
+  "/api/profile/lock", "/api/profile/status",
 ]);
+
+// --- Parental PIN (docs/PROFILE_PIN.md) ---------------------------------
+// Nothing is locked until one adult profile of an account has a PIN. From then
+// on every adult (unfiltered) profile of that account needs a PIN-verified
+// unlock cookie, whatever way the request names it; an adult profile without
+// its own PIN opens with any other adult's.
+const profileLockLib = require("./lib/profile-lock");
+const { kidAgeFromProfile } = require("./lib/kids-filter");
+const UNLOCK_COOKIE = "khouch_unlock";
+const profileLockFile = path.join(DATA_DIR, "profile-lock.json");
+const profileLock = profileLockLib.createProfileLock({
+  state: (() => { try { return JSON.parse(fs.readFileSync(profileLockFile, "utf8")) || {}; } catch { return {}; } })(),
+  save: () => {
+    try {
+      fs.writeFileSync(profileLockFile + ".tmp", JSON.stringify(profileLock.state), { mode: 0o600 });
+      fs.renameSync(profileLockFile + ".tmp", profileLockFile);
+    } catch (e) { console.warn(`[pin] save failed: ${e.message}`); }
+  },
+});
+const isAdultProfile = (p) => !!p && kidAgeFromProfile(p) === null;
+const pinProfilesOf = (userId) => profiles.profiles.filter((p) => p.ownerUserId === userId && p.pin && isAdultProfile(p));
+const pinActive = (userId) => pinProfilesOf(userId).length > 0;
+const needsPin = (p) => isAdultProfile(p) && pinActive(p.ownerUserId);
+// The PINs that open this profile: its own, else any adult's on the account.
+const pinsFor = (p) => (p.pin ? [p] : pinProfilesOf(p.ownerUserId));
+function cookieValue(req, name) {
+  for (const part of String(req.headers.cookie || "").split(/;\s*/)) {
+    if (part.startsWith(name + "=")) return part.slice(name.length + 1);
+  }
+  return null;
+}
+// The unlock this request holds for [p], or null.
+function unlockFor(req, p) {
+  const s = profileLock.read(cookieValue(req, UNLOCK_COOKIE));
+  if (!s || !p || s.userId !== p.ownerUserId || s.profileId !== p.id) return null;
+  const owner = findProfile(s.pinOwner);
+  return owner && owner.ownerUserId === p.ownerUserId && owner.pin?.v === s.v ? s : null;
+}
+// A session cookie (gone when the browser closes); the 30 min idle limit is
+// the server's.
+function setUnlockCookie(req, res, token) {
+  const secure = req.secure ? "; Secure" : "";
+  res.append("Set-Cookie", `${UNLOCK_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax${secure}`);
+}
+function dropUnlock(req, res) {
+  profileLock.revoke(cookieValue(req, UNLOCK_COOKIE));
+  res.append("Set-Cookie", `${UNLOCK_COOKIE}=; ${cookieAttrs(req, 0)}`);
+}
+// Requests that mean "something is playing" (they keep an unlock alive).
+const PLAYING_PATH_RE = /^\/api\/(stream|progress|play-event)\/|^\/api\/profile\/keepalive$/;
+const ADMIN_PATH_RE = /^\/api\/(admin|invites|users|panel)(\/|$)/;
+const normPath = (req) => req.path.toLowerCase().replace(/\/+$/, "");
+const AUTOMATION_ROUTES = [
+  ["GET", /^\/api\/(search|stream)\//], ["GET", /^\/api\/profiles$/], ["POST", /^\/api\/profile\/select$/],
+];
+// The MCP tools call this server over loopback as their token's profile.
+const MCP_LOOPBACK_SECRET = crypto.randomBytes(24).toString("hex");
 
 const { parseTokens, matchBearer, parseRef, createMcpServer } = require("./lib/mcp");
 const { titleLink, assetLinks } = require("./lib/open-links");
@@ -6049,8 +6138,13 @@ app.use((req, res, next) => {
   // Resolve the user from session cookie (v2) or Basic Auth fallback.
   const sessionToken = parseSessionCookie(req);
   const sessionUser = sessionToken ? verifySessionToken(sessionToken) : null;
-  const basicUser = !sessionUser ? verifyBasicAuth(req) : null;
-  const user = sessionUser || basicUser;
+  const automationUser = sessionToken && !sessionUser ? verifyAutomationToken(sessionToken) : null;
+  const basicUser = !sessionUser && !automationUser ? verifyBasicAuth(req) : null;
+  const user = sessionUser || automationUser || basicUser;
+  if (automationUser) req.automation = true;
+  if (req.automation && !AUTOMATION_ROUTES.some(([m, re]) => m === req.method && re.test(normPath(req)))) {
+    return res.status(403).json({ error: "not allowed for the automation login" });
+  }
   // Rolling session: re-issue a cookie-authed session that's older than
   // the refresh window so active devices never reach the 30-day TTL. We
   // re-append (not setHeader) so the profile-cookie refresh below and any
@@ -6082,8 +6176,29 @@ app.use((req, res, next) => {
   const cookieProfileOwned = cookieProfile && cookieProfile.ownerUserId === user.id;
   const ownProfiles = profiles.profiles.filter(p => p.ownerUserId === user.id);
   const runNext = () => accountStore.run(req.account, () => next());
+  // Parental PIN: a locked profile is treated exactly like no profile at all
+  // (older apps already handle "profile required").
+  const named = basicUser ? (cookieProfileOwned ? cookieProfile : ownProfiles[0]) : (cookieProfileOwned ? cookieProfile : null);
+  const exempt = req.automation || req.get("x-khouch-mcp") === MCP_LOOPBACK_SECRET;
+  if (!exempt && pinActive(user.id)) {
+    const unlock = named && needsPin(named) ? unlockFor(req, named) : null;
+    req.parentUnlocked = !!unlock;
+    if (unlock && PLAYING_PATH_RE.test(normPath(req))) profileLock.touch(cookieValue(req, UNLOCK_COOKIE));
+    if (ADMIN_PATH_RE.test(normPath(req)) && !unlock) return res.status(403).json({ error: "parent_required" });
+    if (named && needsPin(named) && !unlock) {
+      req.profileId = null;
+      req.lockedProfileId = named.id;
+      if (PROFILE_GATED_BYPASS.has(req.path)) return runNext();
+      if (req.method === "PUT" && /^\/api\/profiles\/[^/]+\/pin$/.test(req.path)) return runNext();
+      if ((req.headers.accept || "").includes("text/html")) {
+        return res.redirect(302, req.path.startsWith("/open/")
+          ? `/profile/pick?next=${encodeURIComponent(req.path)}` : "/profile/pick");
+      }
+      return res.status(401).json({ error: "profile required", locked: true });
+    }
+  }
   if (basicUser) {
-    req.profileId = cookieProfileOwned ? cookieProfileId : (ownProfiles[0]?.id || null);
+    req.profileId = named?.id || null;
     return runNext();
   }
   if (cookieProfileOwned) {
@@ -6096,6 +6211,7 @@ app.use((req, res, next) => {
     return runNext();
   }
   if (PROFILE_GATED_BYPASS.has(req.path)) return runNext();
+  if (req.method === "PUT" && /^\/api\/profiles\/[^/]+\/pin$/.test(req.path)) return runNext();
   const wantsHtml = (req.headers.accept || "").includes("text/html");
   // A title link survives the profile pick.
   if (wantsHtml) {
@@ -6112,6 +6228,10 @@ app.post("/api/login", express.json(), express.urlencoded({ extended: false }), 
   const u = (req.body && (req.body.user || req.body.username)) || "";
   const p = (req.body && (req.body.pass || req.body.password)) || "";
   const user = getUserByUsername(u);
+  if (user && isAutomationPassword(p)) {
+    res.setHeader("Set-Cookie", `${SESSION_COOKIE}=${encodeURIComponent(makeAutomationToken(user))}; ${cookieAttrs(req, SESSION_TTL_MS / 1000)}`);
+    return res.json({ ok: true, next: "/" });
+  }
   if (user && verifyPassword(p, user.passwordHash)) {
     user.lastLoginAt = Date.now();
     saveAccountsToDisk();
@@ -6135,6 +6255,7 @@ app.post("/api/login", express.json(), express.urlencoded({ extended: false }), 
 app.post("/api/logout", (req, res) => {
   clearSessionCookie(req, res);
   clearProfileCookie(req, res);
+  dropUnlock(req, res);
   if ((req.headers.accept || "").includes("application/json")) {
     return res.json({ ok: true });
   }
@@ -6170,6 +6291,9 @@ app.get("/api/profiles", (req, res) => {
         avatar: normalizeAvatar(p.avatar),
         kidsBirthYear: p.kidsBirthYear || null,
         autoplay: autoplayPref.effective(p),
+        // locked: opening it takes a PIN. hasPin: it has one of its own.
+        locked: needsPin(p),
+        hasPin: !!p.pin,
       })),
   });
 });
@@ -6190,7 +6314,15 @@ function normalizeBirthYear(v) {
   return n;
 }
 
+// Once a PIN exists, adding / editing / deleting profiles takes an unlocked
+// adult profile (so a kid profile can't raise its own limits).
+function requireParent(req, res) {
+  if (!pinActive(req.user.id) || req.parentUnlocked) return true;
+  res.status(403).json({ error: "parent_required" });
+  return false;
+}
 app.post("/api/profiles", express.json(), (req, res) => {
+  if (!requireParent(req, res)) return;
   const b = req.body || {};
   const nick = String(b.nick || "").trim().slice(0, 32);
   if (!nick) return res.status(400).json({ error: "nick required" });
@@ -6211,6 +6343,7 @@ app.post("/api/profiles", express.json(), (req, res) => {
 // Update an existing profile's nickname / avatar / kidsBirthYear / autoplay
 // ({ next, stopAfter }, merged; null = back to the profile-kind default).
 app.patch("/api/profiles/:id", express.json(), (req, res) => {
+  if (!requireParent(req, res)) return;
   const p = findProfile(req.params.id);
   if (!p) return res.status(404).json({ error: "unknown profile" });
   if (p.ownerUserId !== req.user.id) return res.status(404).json({ error: "unknown profile" });
@@ -6234,6 +6367,7 @@ app.patch("/api/profiles/:id", express.json(), (req, res) => {
     if (y !== null) p.kidsBirthYear = y;
   }
   if (b.autoplay !== undefined) autoplayPref.apply(p, b.autoplay);
+  if (!isAdultProfile(p)) delete p.pin; // a kid profile has no PIN
   saveProfilesToDisk();
   res.json({ ok: true, autoplay: autoplayPref.effective(p) });
 });
@@ -6241,6 +6375,7 @@ app.patch("/api/profiles/:id", express.json(), (req, res) => {
 // Delete a profile + wipe its state. Refuses if it's the last
 // remaining profile — there's always at least one.
 app.delete("/api/profiles/:id", (req, res) => {
+  if (!requireParent(req, res)) return;
   const idx = profiles.profiles.findIndex(p => p.id === req.params.id);
   if (idx < 0) return res.status(404).json({ error: "unknown profile" });
   const p = profiles.profiles[idx];
@@ -6260,17 +6395,91 @@ app.delete("/api/profiles/:id", (req, res) => {
   res.json({ ok: true });
 });
 
-// Pick a profile. Sets the cookie and redirects (or JSON-replies).
+// Pick a profile. Sets the cookie and redirects (or JSON-replies). A locked
+// one needs { pin } unless this device already holds its unlock; every select
+// drops the device's previous unlock.
 app.post("/api/profile/select", express.json(), (req, res) => {
   const id = String(req.body?.id || req.query?.id || "");
   const p = findProfile(id);
   if (!p || p.ownerUserId !== req.user.id) return res.status(404).json({ error: "unknown profile" });
+  let token = null;
+  if (needsPin(p) && !req.automation) {
+    const pin = req.body?.pin;
+    if (pin === undefined || pin === null || pin === "") {
+      if (!unlockFor(req, p)) return res.status(403).json({ error: "pin_required", locked: true });
+    } else {
+      const key = `pin:${req.user.id}`;
+      const wait = profileLock.waitMs(key);
+      if (wait) return pinThrottled(res, wait);
+      const owner = profileLockLib.validPin(pin) ? pinsFor(p).find((o) => verifyPassword(pin, o.pin.hash)) : null;
+      if (!owner) {
+        const next = profileLock.fail(key);
+        console.log(`[pin] wrong PIN for ${p.id}`);
+        if (next) return pinThrottled(res, next);
+        return res.status(403).json({ error: "wrong_pin", locked: true });
+      }
+      profileLock.succeed(key);
+      dropUnlock(req, res);
+      token = profileLock.issue({ userId: req.user.id, profileId: p.id, pinOwner: owner.id, v: owner.pin.v });
+      setUnlockCookie(req, res, token);
+    }
+  } else {
+    dropUnlock(req, res);
+  }
   setProfileCookie(req, res, id);
   if ((req.headers.accept || "").includes("application/json")) {
     return res.json({ ok: true });
   }
   res.redirect(302, "/");
 });
+function pinThrottled(res, waitMs) {
+  const retryAfter = Math.ceil(waitMs / 1000);
+  res.set("Retry-After", String(retryAfter));
+  return res.status(429).json({ error: "pin_wait", retryAfter, locked: true });
+}
+
+// Set, change or remove a profile's PIN ({ password, pin }; pin null removes).
+// Only the typed account password authorises it (also the forgot-PIN path):
+// being signed in is not enough, devices have the login built in.
+app.put("/api/profiles/:id/pin", express.json({ limit: "1kb" }), (req, res) => {
+  const p = findProfile(req.params.id);
+  if (!p || p.ownerUserId !== req.user.id) return res.status(404).json({ error: "unknown profile" });
+  const key = `password:${req.user.id}`;
+  const wait = profileLock.waitMs(key);
+  if (wait) return pinThrottled(res, wait);
+  const password = req.body?.password;
+  if (typeof password !== "string" || !verifyPassword(password, req.user.passwordHash)) {
+    const next = profileLock.fail(key);
+    if (next) return pinThrottled(res, next);
+    return res.status(403).json({ error: "wrong_password" });
+  }
+  profileLock.succeed(key);
+  const pin = req.body.pin;
+  if (pin === null) {
+    delete p.pin;
+  } else {
+    if (!isAdultProfile(p)) return res.status(400).json({ error: "adult profiles only" });
+    if (!profileLockLib.validPin(pin)) return res.status(400).json({ error: "PIN must be 4 digits" });
+    p.pin = { hash: hashPassword(pin), v: crypto.randomBytes(8).toString("hex") };
+  }
+  saveProfilesToDisk();
+  profileLock.succeed(`pin:${req.user.id}`);
+  console.log(`[pin] ${pin === null ? "removed" : "set"} for ${p.id}`);
+  res.json({ ok: true, hasPin: !!p.pin, locked: needsPin(p) });
+});
+
+// Lock this device again ("switch profile", app cold start).
+app.post("/api/profile/lock", (req, res) => {
+  dropUnlock(req, res);
+  res.json({ ok: true });
+});
+// Is this device's profile locked right now? Does not extend the unlock.
+app.get("/api/profile/status", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({ pinActive: pinActive(req.user.id), locked: !!req.lockedProfileId, profileId: req.profileId || req.lockedProfileId || null });
+});
+// Sent about once a minute while something plays (the middleware does the work).
+app.post("/api/profile/keepalive", (_req, res) => res.json({ ok: true }));
 
 // ─────────────────────────────────────────────────────────────────────
 // Invites (owner-only) + self-signup. The owner generates a one-shot
@@ -6653,6 +6862,9 @@ app.get("/api/bootstrap", async (req, res, next) => {
     });
   } catch (e) { next(e); }
 });
+
+const KID_CAT_RE = /\bkids?\b|\bcartoon\b|\banimat|\btoddler\b|\bbaby\b|\bfamily\b|disney|pixar|nick\s*jr|cbeebies|nickelodeon|toon/i;
+const ADULT_NAME_RE = /\b(?:adult|xxx|porn|porno|erotic|18\+|nsfw|hentai|playboy|hustler|brazzers|naked|nude|sex|onlyfans|fetish|kink|swingers?)\b|18\+/i;
 
 // Pre-built home rails per profile. Mirrors what the web client's
 // renderRails() composes — Continue Watching, My List, Favorites,
@@ -7447,7 +7659,6 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   // explicit kid markers (kids/cartoon/animation/toddler/family etc.),
   // not on general "entertainment" buckets, and never overrides a
   // real cert (TMDB's R-rated answer always wins).
-  const KID_CAT_RE = /\bkids?\b|\bcartoon\b|\banimat|\btoddler\b|\bbaby\b|\bfamily\b|disney|pixar|nick\s*jr|cbeebies|nickelodeon|toon/i;
   const tileFor = (s, catName) => {
     if (!s) return null;
     const t = tmdbFor(s.id);
@@ -8663,7 +8874,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   //  2. title contains an explicit adult keyword
   //  3. category name contains an explicit adult keyword
   const HERO_ADULT_CERTS = new Set(["NC-17", "TV-MA"]);
-  const HERO_ADULT_RE = /\b(?:adult|xxx|porn|porno|erotic|18\+|nsfw|hentai|playboy|hustler|brazzers|naked|nude|sex|onlyfans|fetish|kink|swingers?)\b/i;
+  const HERO_ADULT_RE = ADULT_NAME_RE;
   const catNameById = new Map(cats.map(c => [String(c.category_id), c.category_name || ""]));
   const isAdultForHero = (s) => {
     const cert = effCert(tmdbFor(s.id)) || s.us_cert;
@@ -9075,9 +9286,10 @@ app.post("/api/play-event/:mode(live|movie|series|disk)/:id", express.json(), (r
 // start (< 30s) or near the end (within 30s or past 95%) deletes the
 // entry: nothing useful to resume to.
 // Phone downloads v2 (see the block above the signed file route).
-app.post("/api/download/prepare/:mode(movie|series)/:id", (req, res) => {
+app.post("/api/download/prepare/:mode(movie|series)/:id", async (req, res) => {
   const id = String(req.params.id);
   if (!/^\d{1,12}$/.test(id)) return res.status(400).json({ error: "bad id" });
+  if (!(await kidPlayAllowed(req, req.params.mode, id, req.query.series))) return res.status(403).json({ error: "not_allowed" });
   res.json(ensureDownloadJob(req.params.mode, id, currentAccount(), req.profileId));
 });
 app.get("/api/download/status/:mode(movie|series)/:id", (req, res) => {
@@ -9087,7 +9299,7 @@ app.get("/api/download/status/:mode(movie|series)/:id", (req, res) => {
 // "Download for the trip": enqueue up to DL_BATCH_MAX titles at once. Items over
 // the per-profile/global caps wait in a pending list and are promoted as jobs
 // finish, instead of failing with "too many".
-app.post("/api/download/prepare-batch", express.json(), (req, res) => {
+app.post("/api/download/prepare-batch", express.json(), async (req, res) => {
   const items = req.body?.items;
   if (!Array.isArray(items) || items.length === 0 || items.length > DL_BATCH_MAX) {
     return res.status(400).json({ error: `items must be an array of 1-${DL_BATCH_MAX}` });
@@ -9097,6 +9309,9 @@ app.post("/api/download/prepare-batch", express.json(), (req, res) => {
     const mode = it && it.mode, id = it && it.id != null ? String(it.id) : "";
     if ((mode !== "movie" && mode !== "series") || !DL_ID_RE.test(id)) return res.status(400).json({ error: "bad item" });
     parsed.push({ mode, id });
+  }
+  for (const { mode, id } of parsed) {
+    if (!(await kidPlayAllowed(req, mode, id))) return res.status(403).json({ error: "not_allowed" });
   }
   const actx = currentAccount();
   const out = parsed.map(({ mode, id }) => ({ mode, id, ...ensureDownloadJob(mode, id, actx, req.profileId, true) }));
@@ -13217,7 +13432,7 @@ async function mcpApi(req, pathAndQuery) {
   const cookie = `${SESSION_COOKIE}=${encodeURIComponent(makeSessionToken(req.user))}; `
     + `${PROFILE_COOKIE}=${encodeURIComponent(makeProfileToken(req.profileId))}`;
   const r = await fetch(`http://127.0.0.1:${PORT}${pathAndQuery}`, {
-    headers: { cookie, accept: "application/json", "x-khouch-internal": "mcp" },
+    headers: { cookie, accept: "application/json", "x-khouch-internal": "mcp", "x-khouch-mcp": MCP_LOOPBACK_SECRET },
   });
   if (!r.ok) throw new Error(`${pathAndQuery.split("?")[0]} returned HTTP ${r.status}`);
   return r.json();
@@ -16403,7 +16618,55 @@ app.post("/api/transcode/stop", express.json(), (req, res) => {
   res.status(r.status).json(r.body);
 });
 
+// While a PIN is set, a kid profile may only PLAY what its filtered view
+// offers: a direct link or a hand-made request is checked here too.
+async function kidPlayAllowed(req, mode, id, seriesIdRaw) {
+  const profile = findProfile(req.profileId);
+  if (!profile || isAdultProfile(profile) || !pinActive(profile.ownerUserId)) return true;
+  const actx = currentAccount();
+  const ix = getIndexesFor(actx)[mode];
+  const num = Number(id);
+  const catName = (item) => loadCategoriesFromDiskSync(mode).find((c) => String(c.category_id) === String(item.category_id))?.category_name || "";
+  if (mode === "live") {
+    const item = ix?.byId.get(num);
+    return !!item && !ADULT_NAME_RE.test(item.name || "") && !ADULT_NAME_RE.test(catName(item));
+  }
+  const blocked = makeKidsBlocker(profile);
+  const allowed = (item) => {
+    if (!item) return false;
+    const t = isOwnerAccount(actx) ? tmdbCache[`${mode}:${item.id}`] : null;
+    let cert = effCert(t) || item.us_cert || null;
+    if (!cert && mode !== "series" && KID_CAT_RE.test(catName(item))) cert = "G";
+    return !blocked({ us_cert: cert });
+  };
+  if (mode === "movie") return allowed(ix?.byId.get(num));
+  if (mode === "disk") {
+    const meta = getIndexesFor(actx).disk?.meta;
+    const group = [...(meta || [])].find(([, m]) => m.isSeriesGroup && m.episodes?.some((e) => Number(e.id) === num));
+    return allowed(ix?.byId.get(group ? Number(group[0]) : num));
+  }
+  // An episode: its series must be allowed AND must really contain it.
+  const has = (info) => Object.values(info?.episodes || {}).some((eps) => Array.isArray(eps) && eps.some((e) => String(e.id) === String(id)));
+  if (/^\d{1,12}$/.test(String(seriesIdRaw ?? ""))) {
+    const sid = String(seriesIdRaw);
+    if (!allowed(ix?.byId.get(Number(sid)))) return false;
+    let info = cachedSeriesInfo(actx, sid);
+    if (!has(info)) {
+      try { info = await xtream(MODES.series.info, { series_id: sid }, { actx, timeout: INFO_PANEL_TIMEOUT_MS }); } catch { info = null; }
+    }
+    return has(info);
+  }
+  // Older clients name no series: it must be one whose episode list we hold.
+  for (const item of ix?.byId.values() || []) {
+    if (has(cachedSeriesInfo(actx, item.id))) return allowed(item);
+  }
+  return false;
+}
+
 app.get("/api/stream/:mode(live|movie|series|disk)/:id.:ext", async (req, res) => {
+  if (!(await kidPlayAllowed(req, req.params.mode, req.params.id, req.query.series))) {
+    return res.status(403).json({ error: "not_allowed" });
+  }
   // Reject ids that aren't in this mode's index — most often this is
   // a stale URL or a mode-mixed-up link (e.g. clicking a series tile
   // in a unified search and ending up at /movie/.../<series_id>.mp4).
