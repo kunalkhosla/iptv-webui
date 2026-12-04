@@ -3964,3 +3964,12 @@ body.filter-open #scrim { opacity: 1; pointer-events: auto; }
   .rail-track.numbered { grid-auto-columns: 180px; }
   .rank-num { font-size: 90px; }
 }
+
+/* Continue on another device (remote.js) */
+#handoff-prompt {
+  position: fixed; left: 16px; right: 16px; bottom: 16px; margin: 0 auto; max-width: 640px; z-index: 1200;
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-end;
+  background: var(--bg-2); color: var(--fg); border: 1px solid var(--bg-3); border-radius: 10px;
+  padding: 12px 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+}
+#handoff-prompt span { flex: 1 1 260px; }

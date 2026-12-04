@@ -6100,6 +6100,7 @@ const PROFILE_GATED_BYPASS = new Set([
   "/profile", "/profile/", "/profile/pick", "/profile/pick/",
   "/api/profiles", "/api/profile/select", "/api/logout",
   "/api/profile/lock", "/api/profile/status",
+  "/api/remote/bye", // a device that just locked can still say it stopped
   "/api/streams", // viewer count for the deploy gate: no titles, no profile data
 ]);
 
@@ -6786,7 +6787,7 @@ app.get("/branding.local.js", (_req, res) => {
 // negotiation involved.
 const SPA_ASSET_VERSION = process.env.GIT_SHA || "dev";
 const SPA_HTML = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8")
-  .replace(/(href|src)="\/(style\.css|fonts\.css|app\.js|nf-helpers\.js|rescue-logic\.js|pause-keepalive\.js|theatre-portraits\.js|extras\.js)"/g,
+  .replace(/(href|src)="\/(style\.css|fonts\.css|app\.js|nf-helpers\.js|rescue-logic\.js|pause-keepalive\.js|theatre-portraits\.js|extras\.js|remote\.js)"/g,
     (_m, attr, file) => `${attr}="/${file}?v=${SPA_ASSET_VERSION}"`);
 function sendSpaShell(res) {
   res.type("html").setHeader("Cache-Control", "no-cache, must-revalidate").send(SPA_HTML);
@@ -17652,6 +17653,224 @@ app.get("/api/tracks/:mode(movie|series)/:id.:ext", async (req, res) => {
 
 // (moved earlier in the file so it sits ahead of the auth middleware
 // — see `app.get("/api/download/...")` near the transcode routes.)
+
+// --- Phone as remote + continue on another device (lib/remote.js, docs/REMOTE.md)
+const remoteLib = require("./lib/remote");
+const remote = remoteLib.createRegistry();
+// How recently another stream must have been fetched to count as "someone is watching".
+const REMOTE_SLOT_BUSY_MS = 30_000;
+
+// May this profile be shown / send this title? Same strict cert gate as title
+// links; kids have no Live or Disk, and an episode must belong to its series.
+async function remoteAllowed(profile, ref, actx) {
+  if (!profile?.kidsBirthYear) return true;
+  if (ref.mode !== "movie" && ref.mode !== "series") return false;
+  const ownId = ref.mode === "series" ? ref.seriesId : ref.id;
+  if (!ownId) return false;
+  const item = getIndexesFor(actx)[ref.mode]?.byId.get(Number(ownId));
+  if (!item) return false;
+  const t = isOwnerAccount(actx) ? tmdbCache[`${ref.mode}:${item.id}`] : null;
+  const cert = (t ? effCert(t) : null) || item.us_cert || null;
+  if (makeKidsBlocker(profile)({ us_cert: cert })) return false;
+  if (ref.mode !== "series") return true;
+  try {
+    const params = { series_id: ownId };
+    const hit = cache.get(xtreamKey(actx, MODES.series.info, params));
+    const info = hit?.v || await xtream(MODES.series.info, params, { actx, timeout: INFO_PANEL_TIMEOUT_MS });
+    return Object.values(info?.episodes || {}).some((eps) => Array.isArray(eps) && eps.some((e) => String(e.id) === ref.id));
+  } catch { return false; }
+}
+
+const remoteJson = express.json({ limit: "4kb" });
+// The full unlock check (a changed PIN revokes), for the token the device last sent.
+const remoteUnlocked = (d, p) => !!unlockFor({ headers: { cookie: `${UNLOCK_COOKIE}=${d.unlockToken}` } }, p);
+// A device whose profile has since been locked is on the PIN picker.
+function remoteLockedOut(userId, deviceId) {
+  const d = remote.get(userId, deviceId);
+  const p = d && findProfile(d.profileId);
+  return !!p && needsPin(p) && !remoteUnlocked(d, p);
+}
+const remoteStarting = new Set(); // user ids with a start in progress
+const remoteNotFound = (res) => res.status(404).json({ error: "no_device" });
+
+// A device's check-in. wait:true long-polls for commands.
+app.post("/api/remote/sync", remoteJson, async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    // A player that doesn't know its title's name yet: take the catalog's.
+    const shown = req.body?.playing;
+    if (shown && !shown.title) {
+      const item = indexes[remoteLib.parseTitleRef(shown)?.mode]?.byId.get(Number(shown.id));
+      if (item) shown.title = item.name;
+    }
+    const d = remote.checkIn(req.user.id, req.profileId, req.body || {});
+    if (!d) return res.status(400).json({ error: "bad device" });
+    // Parental PIN: has this device entered it for the profile it is on?
+    // The token, not a flag: a later "lock" must take effect at once.
+    d.unlockToken = req.parentUnlocked ? cookieValue(req, UNLOCK_COOKIE) : null;
+    const commands = await remote.waitCommands(d, req.body.wait ? remoteLib.HOLD_MS : 0, (gone) => res.on("close", gone));
+    if (!res.writableEnded && !res.destroyed) res.json({ commands });
+  } catch (e) { next(e); }
+});
+
+app.post("/api/remote/bye", remoteJson, (req, res) => {
+  remote.bye(req.user.id, String(req.body?.deviceId || ""));
+  res.json({ ok: true });
+});
+
+// TVs running Khouch now. A kid doesn't see the names of titles it may not watch.
+app.get("/api/remote/devices", async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    const profile = findProfile(req.profileId);
+    const devices = remote.tvs(req.user.id).filter((d) => !remoteLockedOut(req.user.id, d.deviceId));
+    for (const d of devices) {
+      // Nothing that identifies the title: no id, so nothing to look it up with.
+      if (d.playing && !(await remoteAllowed(profile, d.playing, currentAccount()))) {
+        d.playing = { title: "Something else", hidden: true, paused: d.playing.paused };
+      }
+    }
+    res.json({ devices });
+  } catch (e) { next(e); }
+});
+
+// A viewer the registry doesn't know about (an older app), going by the admission
+// map. Previews and Save-to-Disk aren't viewers; `skip` is a title being moved.
+function remoteUnknownViewer(req, actx, skip = null) {
+  const now = Date.now(), account = accountKeyOf(actx), mine = ownerKeyOf(req);
+  for (const [owner, v] of streams) {
+    if (owner === mine || v.displaced || v.preview || v.mode === "disk" || v.accountKey !== account) continue;
+    if (now - v.lastSeen >= REMOTE_SLOT_BUSY_MS || diskDlSchedule.isDiskDownloadOwner(owner)) continue;
+    if (skip && v.mode === skip.mode && String(v.id) === String(skip.id)) continue;
+    return true;
+  }
+  return false;
+}
+
+// Stop a device and wait until it reports nothing playing.
+async function remoteStop(d, message) {
+  return remote.waitStopped(d, remote.send(d, { type: "stop", message }));
+}
+
+app.post("/api/remote/play", remoteJson, async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const ref = remoteLib.parseTitleRef(b);
+    if (!ref) return res.status(400).json({ error: "bad title" });
+    const target = remote.get(req.user.id, b.deviceId);
+    if (!target || !remote.tvs(req.user.id).some((d) => d.deviceId === target.id)) return remoteNotFound(res);
+    const actx = currentAccount();
+    if (ref.mode === "disk" && req.user.role !== "owner") return res.status(403).json({ error: "not_allowed" });
+    const profile = findProfile(req.profileId);
+    if (!(await remoteAllowed(profile, ref, actx))) return res.status(403).json({ error: "not_allowed" });
+
+    // Parental PIN: a send never unlocks anything. A profile that needs the PIN
+    // plays only on a TV where it was already entered.
+    if (profile && needsPin(profile) && !(target.profileId === req.profileId && remoteUnlocked(target, profile))) {
+      return res.status(403).json({ error: "pin_on_tv", device: target.name });
+    }
+
+    const onTarget = remote.heldTitle(target);
+    // Other devices holding the one provider connection.
+    const others = ref.mode === "disk" ? [] : remote.holders(req.user.id, [target]);
+    const unknown = ref.mode !== "disk" && !onTarget && !others.length && remoteUnknownViewer(req, actx);
+    if (!b.replace && (onTarget || others.length || unknown)) {
+      const holder = onTarget ? target : others[0];
+      let title = null;
+      if (holder) {
+        const p = remote.heldTitle(holder);
+        if (await remoteAllowed(profile, p, actx)) title = p.title || null;
+      }
+      return res.status(409).json({ error: "busy", device: holder ? holder.name : null, title, onTarget: !!onTarget });
+    }
+    // One start at a time per login: a request that arrives while another is
+    // still stopping devices must not slip past it.
+    if (remoteStarting.has(req.user.id)) return res.status(409).json({ error: "busy", device: null, title: null, onTarget: false });
+    remoteStarting.add(req.user.id);
+    try {
+      for (const d of others) {
+        if (!(await remoteStop(d, `Playback moved to ${target.name}`))) {
+          return res.status(409).json({ error: "stop_failed", device: d.name });
+        }
+      }
+    } finally { remoteStarting.delete(req.user.id); }
+    // No spot given: the sender profile's saved one (the TV's own copy may be older).
+    const saved = !b.fromStart && ref.mode !== "live" ? getProfileState(req.profileId).progress[`${ref.mode}:${ref.id}`] : null;
+    const startMs = b.startMs != null ? Number(b.startMs) : saved?.p > 0 ? saved.p * 1000 : NaN;
+    remote.send(target, {
+      type: "play", ...ref, profileId: req.profileId,
+      startMs: Number.isFinite(startMs) && startMs >= 0 ? Math.floor(startMs) : null,
+      fromStart: !!b.fromStart,
+    });
+    res.json({ ok: true, device: target.name });
+  } catch (e) { next(e); }
+});
+
+const REMOTE_COMMANDS = new Set(["pause", "resume", "seek", "skip", "next", "stop"]);
+app.post("/api/remote/command", remoteJson, async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const type = String(b.type || "");
+    if (!REMOTE_COMMANDS.has(type)) return res.status(400).json({ error: "bad command" });
+    const target = remote.get(req.user.id, b.deviceId);
+    if (!target || !remote.playingOf(target)) return remoteNotFound(res);
+    // A kid may stop or pause anything, but not drive a title it may not watch.
+    if (type !== "stop" && type !== "pause" && !(await remoteAllowed(findProfile(req.profileId), remote.playingOf(target), currentAccount()))) {
+      return res.status(403).json({ error: "not_allowed" });
+    }
+    const cmd = { type };
+    if (type === "seek") cmd.positionMs = Math.max(0, Math.floor(Number(b.positionMs)) || 0);
+    if (type === "skip") cmd.deltaMs = Math.max(-600_000, Math.min(600_000, Math.floor(Number(b.deltaMs)) || 0));
+    if (type === "stop") cmd.message = "Stopped from your phone";
+    remote.send(target, cmd);
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+app.get("/api/remote/handoff", async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    let handoff = remote.handoffFor(req.user.id, req.profileId, String(req.query.deviceId || ""));
+    if (handoff && !(await remoteAllowed(findProfile(req.profileId), handoff, currentAccount()))) handoff = null;
+    res.json({ handoff });
+  } catch (e) { next(e); }
+});
+
+// "Continue here": stop the other device, answer only once it has stopped,
+// with the exact position it stopped at.
+app.post("/api/remote/handoff/take", remoteJson, async (req, res, next) => {
+  try {
+    const source = remote.get(req.user.id, req.body?.fromDeviceId);
+    const mine = remote.get(req.user.id, req.body?.deviceId);
+    const title = source && remote.titleOn(source);
+    if (!title || title.profileId !== req.profileId || source === mine) return remoteNotFound(res);
+    if (!(await remoteAllowed(findProfile(req.profileId), title, currentAccount()))) {
+      return res.status(403).json({ error: "not_allowed" });
+    }
+    // Someone else is on the one connection: never open a second one.
+    const other = title.mode === "disk" ? null : remote.holders(req.user.id, [source, mine])[0];
+    if (other) return res.status(409).json({ error: "busy", device: other.name });
+    if (title.mode !== "disk" && remoteUnknownViewer(req, currentAccount(), title)) {
+      return res.status(409).json({ error: "busy", device: null });
+    }
+    if (remoteStarting.has(req.user.id)) return res.status(409).json({ error: "busy", device: null });
+    if (remote.holding(source)) {
+      const where = cleanDeviceName(req.body?.name) || mine?.name || "another device";
+      remoteStarting.add(req.user.id);
+      try {
+        if (!(await remoteStop(source, `Continued on ${where}`))) {
+          return res.status(409).json({ error: "stop_failed", device: source.name });
+        }
+      } finally { remoteStarting.delete(req.user.id); }
+    }
+    const end = remote.titleOn(source) || title;
+    res.json({
+      ok: true, mode: title.mode, id: title.id, ext: title.ext, seriesId: title.seriesId,
+      positionMs: title.mode === "live" ? 0 : (end.id === title.id ? end.positionMs : title.positionMs),
+    });
+  } catch (e) { next(e); }
+});
+const cleanDeviceName = (v) => String(v ?? "").replace(/[^\p{L}\p{N} .,'()_-]/gu, "").trim().slice(0, 40);
 
 app.get("/api/index/:mode(live|movie|series|disk)", (req, res) => {
   const mode = req.params.mode;
