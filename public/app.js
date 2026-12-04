@@ -524,6 +524,12 @@ function applyDiskConfig(disk) {
 
 async function bootstrap() {
   try {
+    // A fresh launch (new tab / browser restart) locks the profile again.
+    if (!sessionStorage.getItem("khouchAwake")) {
+      await fetch("/api/profile/lock", { method: "POST" });
+      sessionStorage.setItem("khouchAwake", "1");
+      await goToPickerIfLocked();
+    }
     const r = await fetch("/api/bootstrap");
     if (r.status === 401) await goToPickerIfLocked();
     if (r.status >= 500) throw new Error(`Provider server error (HTTP ${r.status}). The IPTV panel may be down or unreachable.`);
@@ -8830,7 +8836,7 @@ function closeProfilePopup() { if (el.profilePopup) el.profilePopup.hidden = tru
 // lapsed (30 min), go back to the profile picker. Never interrupts playback.
 function somethingPlaying() {
   if (!state.playing) return false;
-  if (state.castSession) return true;
+  if (state.castSession) return ["PLAYING", "BUFFERING"].includes(state.castSession.getMediaSession?.()?.playerState);
   return !el.player.hidden && !el.video.paused && !el.video.ended;
 }
 async function goToPickerIfLocked() {

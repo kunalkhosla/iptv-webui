@@ -27,7 +27,7 @@ for that account:
 
 The unlock is the `khouch_unlock` cookie (session cookie; server stores only its
 hash, `data/profile-lock.json`). It lapses 30 minutes after the last playback
-signal (`/api/stream`, progress, play event, heartbeat, keepalive). Clients
+signal (`/api/stream`, progress, play event, keepalive; a pause heartbeat does not count). Clients
 never interrupt playback on a lapse; they show the picker once nothing plays.
 PINs are scrypt hashes on the profile record. Five wrong tries start a doubling
 wait (1 min to 1 h), counted per account.
