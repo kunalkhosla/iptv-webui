@@ -3291,7 +3291,8 @@ function toggleQualityMenu() {
 // quality switch, so the saved position is preserved.
 async function fetchAudioTracks(mode, id, ext) {
   try {
-    const r = await fetch(`/api/tracks/${mode}/${id}.${ext}`);
+    const sid = mode === "series" && String(state.playing?.item?.id) === String(id) ? state.playing.item._series?.id : null;
+    const r = await fetch(`/api/tracks/${mode}/${id}.${ext}${sid ? `?series=${encodeURIComponent(sid)}` : ""}`);
     if (!r.ok) return null;
     const data = await r.json();
     if (!Array.isArray(data?.audioTracks)) return null;
@@ -8842,7 +8843,10 @@ function somethingPlaying() {
 async function goToPickerIfLocked() {
   try {
     const r = await fetch("/api/profile/status", { headers: { Accept: "application/json" } });
-    if (r.ok && (await r.json()).locked) location.href = "/profile/pick";
+    // A title link survives the PIN.
+    if (r.ok && (await r.json()).locked) {
+      location.href = location.pathname.startsWith("/open/") ? `/profile/pick?next=${encodeURIComponent(location.pathname)}` : "/profile/pick";
+    }
   } catch {}
 }
 function profileLockTick() {

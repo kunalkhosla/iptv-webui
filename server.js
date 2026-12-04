@@ -611,6 +611,31 @@ const audioTracksLib = require("./lib/audio-tracks");
 const notifyMeLib = require("./lib/notify-me");
 const newEpisodesLib = require("./lib/new-episodes");
 const infoStore = createInfoStore({ dir: path.join(DATA_DIR, "info-cache") });
+// "<account>|<episode id>" -> series id, from every series info fetched. Lets
+// the kid-profile play check (Parental PIN) place an episode after a restart
+// for clients that name no series.
+const episodeSeriesFile = path.join(DATA_DIR, "episode-series.json");
+const episodeSeries = new Map((() => {
+  try { return Object.entries(JSON.parse(fs.readFileSync(episodeSeriesFile, "utf8"))); } catch { return []; }
+})());
+let episodeSeriesTimer = null;
+function noteEpisodeSeries(actx, sid, info) {
+  const acct = accountKeyOf(actx);
+  let changed = false;
+  for (const eps of Object.values(info?.episodes || {})) {
+    for (const e of Array.isArray(eps) ? eps : []) {
+      const k = `${acct}|${e?.id}`;
+      if (episodeSeries.get(k) !== String(sid)) { episodeSeries.set(k, String(sid)); changed = true; }
+    }
+  }
+  if (!changed || episodeSeriesTimer) return;
+  episodeSeriesTimer = setTimeout(() => {
+    episodeSeriesTimer = null;
+    fs.promises.writeFile(episodeSeriesFile, JSON.stringify(Object.fromEntries(episodeSeries)))
+      .catch((e) => console.warn(`[pin] episode map save failed: ${e.message}`));
+  }, 2000);
+  episodeSeriesTimer.unref?.();
+}
 const indexFilePath =(mode) => path.join(DATA_DIR, `index-${mode}.json`);
 const categoriesFilePath = (mode) => path.join(DATA_DIR, `categories-${mode}.json`);
 
@@ -3689,6 +3714,7 @@ async function xtream(action, params = {}, opts = {}) {
     // subsequent call retry against the live panel until it answers.
     const isAuthReject = !Array.isArray(v) && v && v.user_info && Number(v.user_info.auth) === 0;
     if (!isAuthReject && !opts.noCache) cache.set(key, { t: Date.now(), v });
+    if (action === MODES.series.info) noteEpisodeSeries(actx, params.series_id, v);
     return v;
   })().finally(() => inflight.delete(key));
 
@@ -16652,7 +16678,7 @@ async function kidPlayCheck(req, mode, id, seriesIdRaw) {
     const t = isOwnerAccount(actx) ? tmdbCache[`${mode}:${item.id}`] : null;
     let cert = effCert(t) || item.us_cert || null;
     const cat = catName(item);
-    if (!cert && mode !== "series" && KID_CAT_RE.test(cat) && !/\badult/i.test(`${cat} ${item.name}`)) cert = "G";
+    if (!cert && KID_CAT_RE.test(cat) && !/\badult/i.test(`${cat} ${item.name}`)) cert = "G";
     return !blocked({ us_cert: cert });
   };
   if (mode === "movie") return allowed(ix?.byId.get(num));
@@ -16665,13 +16691,17 @@ async function kidPlayCheck(req, mode, id, seriesIdRaw) {
   const has = (info) => Object.values(info?.episodes || {}).some((eps) => Array.isArray(eps) && eps.some((e) => String(e.id) === String(id)));
   // No ?series= (older apps): the series this profile is in the middle of.
   const known = Object.entries(getProfileState(req.profileId).lastEpisode || {}).find(([, e]) => String(e?.episode_id) === String(id))?.[0];
-  const sid = /^\d{1,12}$/.test(seriesIdRaw) ? seriesIdRaw : /^\d{1,12}$/.test(known || "") ? known : null;
+  const sid = [seriesIdRaw, known, episodeSeries.get(`${accountKeyOf(actx)}|${id}`)].find((v) => /^\d{1,12}$/.test(v || "")) || null;
   if (sid) {
     if (!allowed(ix?.byId.get(Number(sid)))) return false;
+    // Already seen in this series' episode list.
+    if (episodeSeries.get(`${accountKeyOf(actx)}|${id}`) === sid) return true;
     let info = cachedSeriesInfo(actx, sid);
     if (!has(info)) {
       try { info = await xtream(MODES.series.info, { series_id: sid }, { actx, timeout: INFO_PANEL_TIMEOUT_MS }); } catch { info = null; }
     }
+    // Panel down: the copy the episode list is served from.
+    if (!has(info)) info = (await infoStore.get(xtreamKey(actx, MODES.series.info, { series_id: sid })).catch(() => null))?.v;
     return has(info);
   }
   // Older clients name no series: it must be one whose episode list we hold.
