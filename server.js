@@ -2460,7 +2460,7 @@ const unCdata = (t) => String(t).replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/, "
 // CDATA all vary by provider (the panel emits `channel="x" >`, which the
 // old strict regex missed). Returns {chans: Map(id -> [displayNames]),
 // progs: Map(id -> [{start, stop, title, desc}])} limited to the window.
-function parseXmltv(text, now = Date.now()) {
+function parseXmltv(text, now = Date.now(), pastDays = null) {
   const chans = new Map();
   const CH_RE = /<channel\s+([^>]*?)>([\s\S]*?)<\/channel>/g;
   const ATTR_RE = /([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
@@ -2490,7 +2490,9 @@ function parseXmltv(text, now = Date.now()) {
     const a = attrsOf(m[1]);
     const startMs = xmltvToMs(a.start), stopMs = xmltvToMs(a.stop);
     if (!startMs || !stopMs || !a.channel) continue;
-    if (stopMs < lo || startMs > hi) continue;
+    // Catch-up channels keep as much history as their archive covers.
+    const days = pastDays?.get(a.channel);
+    if (stopMs < (days ? now - days * 86400_000 : lo) || startMs > hi) continue;
     const tM = TITLE_RE.exec(m[2]);
     const dM = DESC_RE.exec(m[2]);
     const arr = progs.get(a.channel) || [];
@@ -2624,6 +2626,16 @@ async function saveEpgIndexToDisk(actx = currentAccount()) {
     console.warn(`[epg] save failed: ${e.message}`);
   }
 }
+// Guide channel id -> archive days, for live channels that offer catch-up.
+function archiveDaysByEpgId(actx) {
+  const out = new Map();
+  for (const s of getIndexesFor(actx).live?.byId?.values() || []) {
+    const days = catchupLib.archiveDays(s);
+    if (days && s.epg_channel_id) out.set(s.epg_channel_id, Math.max(days, out.get(s.epg_channel_id) || 0));
+  }
+  return out;
+}
+
 let epgRefreshRunning = false;
 async function prewarmEpg(actx = currentAccount()) {
   if (!actx.host) return false;
@@ -2638,6 +2650,7 @@ async function prewarmEpgInner(actx) {
   const meta = new Map();       // channel id -> display names (external + provider)
   const sources = {};
   const sourceOf = new Map();   // channel id -> source label that supplied its programmes
+  const archiveEpgDays = archiveDaysByEpgId(actx);
   const mergeIn = (label, parsed) => {
     let n = 0;
     for (const [id, names] of parsed.chans) if (!meta.has(id)) meta.set(id, names);
@@ -2655,7 +2668,7 @@ async function prewarmEpgInner(actx) {
     diskDownloadPanelBusy++;
     let text;
     try { text = await fetchXmltvText(url, EPG_XMLTV_TIMEOUT_MS); } finally { diskDownloadPanelBusy--; }
-    const parsed = parseXmltv(text);
+    const parsed = parseXmltv(text, Date.now(), archiveEpgDays);
     if (!parsed.progs.size) console.warn(`[epg] provider xmltv parsed 0 programmes from ${(text.length / 1024).toFixed(0)} KB; head: ${text.slice(0, 200).replace(/\s+/g, " ")}`);
     mergeIn("provider", parsed);
   } catch (e) {
@@ -2669,7 +2682,7 @@ async function prewarmEpgInner(actx) {
       const label = url.split("/").pop().replace(/\.xml(\.gz)?$/, "");
       try {
         const text = await fetchXmltvText(url, 90_000);
-        const parsed = parseXmltv(text);
+        const parsed = parseXmltv(text, Date.now(), archiveEpgDays);
         if (!parsed.progs.size) console.warn(`[epg] ${label}: 0 programmes parsed from ${(text.length / 1024).toFixed(0)} KB`);
         mergeIn(label, parsed);
         await new Promise((r) => setImmediate(r)); // let the loop breathe between big parses
@@ -2703,6 +2716,8 @@ async function prewarmEpgInner(actx) {
   }
   const overlaps = cleanEpgIndexOverlaps(next);
   if (overlaps.channels) console.log(`[epg] dropped ${overlaps.programmesDropped} overlapping programme(s) on ${overlaps.channels} channel(s) (e.g. ${overlaps.examples.slice(0, 5).join(", ")})`);
+  // Past programmes of catch-up channels survive the rebuild.
+  catchupLib.mergeArchiveHistory(next, owner ? epgIndex : getEpgIndexFor(actx).byChannel, archiveEpgDays, Date.now());
   let total = 0;
   for (const arr of next.values()) total += arr.length;
   // Never replace a populated guide with an empty one (a failed/odd
@@ -3083,6 +3098,7 @@ const { decideLiveAudio, withDeadline, decideLiveHealth, applyLiveCheck, isPersi
 const LIVE_AUDIO_PROBE_WAIT_MS = (() => { const n = parseInt(process.env.LIVE_AUDIO_PROBE_WAIT_MS ?? "", 10); return Number.isFinite(n) && n >= 0 ? n : 3500; })();
 const { segmentQuery } = require("./lib/segment-query");
 const { liveHlsListSize, panelReconnectArgs, liveTolerantArgs } = require("./lib/live-hls");
+const catchupLib = require("./lib/catchup");
 const { createDownloadQueue, waitingFor: dlWaitingFor } = require("./lib/download-queue");
 const { streamingRecently: streamingRecentlyIn } = require("./lib/recent-stream");
 const certBackfill = { running: false, done: 0, total: 0 };
@@ -5276,8 +5292,15 @@ app.get("/api/transcode/:mode(live|movie|series|disk)/:id/index.m3u8", async (re
   const sigInput = offsetSecs > 0
     ? `transcode:${req.params.mode}:${req.params.id}:${offsetSecs}`
     : `transcode:${req.params.mode}:${req.params.id}`;
-  const expected = crypto.createHmac("sha256", PROXY_SECRET).update(sigInput).digest("hex").slice(0, 16);
+  // Catch-up (?cs=&cm=, from GET /api/catchup/:id) has its own signature.
+  const cs = normalizeCatchupStart(req.query.cs);
+  const cm = normalizeCatchupStart(req.query.cm);
+  if (req.query.cs !== undefined && (req.params.mode !== "live" || !cs || !cm || offsetSecs)) return res.status(400).end();
+  const expected = cs
+    ? signCatchup(req.params.id, cs, cm)
+    : crypto.createHmac("sha256", PROXY_SECRET).update(sigInput).digest("hex").slice(0, 16);
   if (req.query.s !== expected) return res.status(403).end();
+  const catchup = cs ? { start: cs, minutes: cm } : null;
   // Quality + audio mode are NOT baked into the HMAC — both are UX
   // settings, not authorization concerns. Default audio to "stereo"
   // so legacy callers (web, older TV builds) keep working.
@@ -5312,12 +5335,12 @@ app.get("/api/transcode/:mode(live|movie|series|disk)/:id/index.m3u8", async (re
   const owner = ownerKeyOf(req);
   let tRef = null; // the entry this request runs on (its key can change on an audio restart)
   const killer = (reason = "admit-displace") => {
-    stopTranscoder(tRef || transcoders.get(transcoderKey(req.params.mode, req.params.id, quality, offsetSecs, audio, diskSel, audioTrack)), reason);
+    stopTranscoder(tRef || transcoders.get(transcoderKey(req.params.mode, req.params.id, quality, offsetSecs, audio, diskSel, audioTrack) + catchupKeySuffix(cs)), reason);
   };
   const ad = admitStream(owner, req.params.mode, req.params.id, killer, currentAccountKey());
   if (!ad.ok) return sendDisplaced(res);
   try {
-    const t = await startOrTouchTranscoder(req.params.mode, req.params.id, quality, offsetSecs, audio, diskSel, audioTrack, autoPick);
+    const t = await startOrTouchTranscoder(req.params.mode, req.params.id, quality, offsetSecs, audio, diskSel, audioTrack, autoPick, catchup);
     tRef = t;
     if (autoMode && t.key) setAutoTrackAlias(baseKey, t.key);
     noteOwner(t, owner);
@@ -5327,6 +5350,8 @@ app.get("/api/transcode/:mode(live|movie|series|disk)/:id/index.m3u8", async (re
     // legitimately-playable titles (Spectre, etc.) before any data
     // arrived.
     for (let i = 0; i < 120; i++) {
+      // The provider returned nothing for this stretch of the archive.
+      if (t.failed) return res.status(502).json({ error: "catchup_unavailable" });
       // Re-read t.dir each pass: an audio auto-pick restart moves the entry
       // to its new track's key/dir.
       const playlistPath = path.join(t.dir, "index.m3u8");
@@ -5336,7 +5361,7 @@ app.get("/api/transcode/:mode(live|movie|series|disk)/:id/index.m3u8", async (re
         // segment route can route to the right ffmpeg dir even when
         // the user has flipped quality or re-anchored mid-stream.
         // The KEY's track (not the mapped one: a failover maps 0 under "-atN").
-        const qq = segmentQuery({ quality, offsetSecs, audio, diskSel, audioTrack: t.keyTrack || 0 });
+        const qq = segmentQuery({ quality, offsetSecs, audio, diskSel, audioTrack: t.keyTrack || 0, catchupStart: cs });
         // Pass 1: before a respawn-boundary segment, inject #EXT-X-DISCONTINUITY
         // *ahead of* its #EXTINF (HLS requires it precede the segment's EXTINF,
         // not sit between EXTINF and the URI) so the player resets its decoder
@@ -5374,7 +5399,8 @@ app.get("/api/transcode/:mode(live|movie|series|disk)/:id/seg_:n.ts", (req, res)
   const audio = normalizeAudio(req.query.a);
   const audioTrack = audioTracksLib.resolveAudioTrackParam(req.query).explicit || 0;
   const diskSel = diskSelFromQuery(req.params.mode, req.query);
-  const t = transcoders.get(transcoderKey(req.params.mode, req.params.id, quality, offsetSecs, audio, diskSel, audioTrack));
+  const cs = normalizeCatchupStart(req.query.cs);
+  const t = transcoders.get(transcoderKey(req.params.mode, req.params.id, quality, offsetSecs, audio, diskSel, audioTrack) + catchupKeySuffix(cs));
   if (!t) return res.status(404).end();
   t.lastAccess = t.mediaAccess = Date.now();
   noteOwner(t, owner);
@@ -11355,6 +11381,59 @@ app.get("/api/epg/short/:streamId", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Panel server_info (its time zone), from the cached auth answer when there is
+// one: no extra provider call while someone is watching.
+async function panelServerInfo(actx) {
+  const known = getLastAccountInfo(actx)?.server_info;
+  if (known) return known;
+  try { return (await xtream("", {}, { actx, timeout: 10_000 }))?.server_info || null; } catch { return null; }
+}
+
+function catchupChannel(req, res) {
+  const item = indexes.live.byId.get(Number(req.params.id));
+  const days = catchupLib.archiveDays(item);
+  res.set("Cache-Control", "no-store");
+  if (!days) { res.status(404).json({ error: "no_archive" }); return null; }
+  return { item, days };
+}
+
+// Rewind live TV. ?start=<epoch seconds> -> a signed transcode URL of the
+// channel's archive from there, or { live: true } at the live edge. Opens no
+// provider connection itself; the manifest request does (same single slot as
+// live: admission, displacement and previews apply unchanged).
+app.get("/api/catchup/:id(\\d{1,12})", async (req, res, next) => {
+  try {
+    const ch = catchupChannel(req, res);
+    if (!ch) return;
+    const now = Math.floor(Date.now() / 1000);
+    const plan = catchupLib.planCatchup({ start: req.query.start, now, days: ch.days });
+    if (!plan) return res.status(400).json({ error: "bad start" });
+    if (plan.live) return res.json({ live: true, now });
+    preemptDiskDownloadsForViewer("play catch-up");
+    const gone = previewViewerActivity(ownerKeyOf(req), "play-live");
+    if (gone) await gone;
+    const audio = normalizeAudio(req.query.a);
+    // A retry by the viewer gets a fresh attempt past the failure cooldown.
+    for (const k of [...transcoderFailures.keys()]) if (k.startsWith(`live-${req.params.id}-`) && k.includes("-cs")) transcoderFailures.delete(k);
+    const url = `/api/transcode/live/${req.params.id}/index.m3u8?s=${signCatchup(req.params.id, plan.start, plan.minutes)}`
+      + `&cs=${plan.start}&cm=${plan.minutes}&q=high` + (audio === "surround" ? "&a=surround" : "");
+    res.json({ live: false, url, start: plan.start, end: Math.min(now, plan.start - (plan.start % 60) + plan.minutes * 60), now, days: ch.days });
+  } catch (e) { next(e); }
+});
+
+// Programmes the archive can replay (oldest first), including the one on air.
+app.get("/api/catchup/:id(\\d{1,12})/programmes", (req, res) => {
+  const ch = catchupChannel(req, res);
+  if (!ch) return;
+  const now = Date.now();
+  const oldest = now - ch.days * 86400_000;
+  const byChannel = isOwnerAccount(currentAccount()) ? epgIndex : getEpgIndexFor(currentAccount()).byChannel;
+  const programmes = (byChannel.get(ch.item.epg_channel_id) || [])
+    .filter((p) => p.start <= now && p.stop > oldest)
+    .map((p) => ({ title: p.title || "", description: p.desc || "", start_ts: Math.floor(p.start / 1000), stop_ts: Math.floor(p.stop / 1000) }));
+  res.json({ days: ch.days, now: Math.floor(now / 1000), programmes });
+});
+
 app.get("/api/:mode(live|movie|series|disk)/streams", async (req, res, next) => {
   try {
     const mode = req.params.mode;
@@ -15706,6 +15785,7 @@ async function killAllTranscodersForId(mode, id) {
   const waits = [];
   for (const [k, t] of transcoders) {
     if (!k.startsWith(prefix)) continue;
+    if (dropFinishedCatchup(k, t)) continue;
     waits.push(new Promise((resolve) => t.proc.once("exit", resolve)));
     stopTranscoder(t, "drain");
   }
@@ -15723,6 +15803,41 @@ function normalizeAudio(a) {
   return a === "surround" ? "surround" : "stereo";
 }
 
+// Catch-up (rewind live TV): a transcode of the channel's archive from `cs`
+// (epoch seconds), keyed apart from the live transcode of the same channel.
+const catchupKeySuffix = (cs) => (cs > 0 ? `-cs${cs}` : "");
+const normalizeCatchupStart = (raw) => (/^\d{1,10}$/.test(String(raw ?? "")) ? Number(raw) : 0);
+function signCatchup(id, start, minutes) {
+  return crypto.createHmac("sha256", PROXY_SECRET).update(`catchup:${id}:${start}:${minutes}`).digest("hex").slice(0, 16);
+}
+// An archive transcode whose ffmpeg already finished has no exit to wait for.
+function dropFinishedCatchup(key, t) {
+  if (!t.catchup || t.respawning || (t.proc.exitCode == null && t.proc.signalCode == null)) return false;
+  transcoders.delete(key);
+  fs.rmSync(t.dir, { recursive: true, force: true });
+  return true;
+}
+// A play request must not race an archive transcode for the one provider
+// connection: stop this caller's (or this channel's) and wait for it to exit.
+async function stopCatchupFor(req) {
+  const owner = ownerKeyOf(req);
+  const ip = callerIpOf(req);
+  const waits = [];
+  for (const [key, t] of transcoders) {
+    if (!t.catchup) continue;
+    const mine = (req.params.mode === "live" && String(t.id) === String(req.params.id))
+      || [...(t.owners || [])].some((o) => pauseKeepalive.ownerMatchesCaller(o, owner, ip));
+    if (!mine) continue;
+    t.stopping = true;
+    if (dropFinishedCatchup(key, t)) continue;
+    waits.push(new Promise((resolve) => { t.proc.once("exit", resolve); }));
+    stopTranscoder(t, "catchup-left");
+    // Between retries there is no process to exit.
+    if (t.respawning) { transcoders.delete(key); fs.rmSync(t.dir, { recursive: true, force: true }); waits.pop(); }
+  }
+  if (waits.length) await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, 3000))]);
+}
+
 // Panel audio-track index (?at=) — the Nth audio stream to map. 0 (or
 // absent/invalid) = the default first track, i.e. today's behavior.
 function normalizeAudioTrack(a) {
@@ -15730,20 +15845,21 @@ function normalizeAudioTrack(a) {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-async function startOrTouchTranscoder(mode, id, quality, offsetSecs = 0, audio = "stereo", diskSel = null, audioTrack = 0, autoPick = false) {
+async function startOrTouchTranscoder(mode, id, quality, offsetSecs = 0, audio = "stereo", diskSel = null, audioTrack = 0, autoPick = false, catchup = null) {
   quality = normalizeQuality(quality);
   offsetSecs = normalizeOffsetSecs(offsetSecs);
   audio = normalizeAudio(audio);
   audioTrack = normalizeAudioTrack(audioTrack);
   const preset = QUALITY_PRESETS[quality];
-  const key = transcoderKey(mode, id, quality, offsetSecs, audio, diskSel, audioTrack);
+  const key = transcoderKey(mode, id, quality, offsetSecs, audio, diskSel, audioTrack) + catchupKeySuffix(catchup?.start);
   // Reuse the existing same-key ffmpeg if it's still alive — same
   // owner re-hitting the manifest for the same quality during normal
   // segment fetching shouldn't restart anything.
   const existing = transcoders.get(key);
   // Reuse only an ffmpeg mapping the requested track (key == mapping).
   const sameTrack = (existing?.audioTrack || 0) === audioTrack || existing?.trackReset;
-  if (existing && sameTrack && (existing.respawning || !existing.proc.killed)) {
+  // A finished archive transcode (its playlist is complete) is reused too.
+  if (existing && sameTrack && (existing.respawning || !existing.proc.killed || existing.catchup)) {
     // respawning: an ffmpeg is being replaced under this same key — treat the
     // entry as live so a manifest poll mid-respawn doesn't race a second spawn
     // into the dir.
@@ -15764,7 +15880,7 @@ async function startOrTouchTranscoder(mode, id, quality, offsetSecs = 0, audio =
     err.code = "SOURCE_UNAVAILABLE";
     throw err;
   }
-  const startPromise = spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key, diskSel, null, audioTrack, false, { autoPick: autoPick && audioTrack === 0 });
+  const startPromise = spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key, diskSel, null, audioTrack, false, { autoPick: autoPick && audioTrack === 0, catchup });
   transcoderInflight.set(key, startPromise);
   startPromise.finally(() => transcoderInflight.delete(key));
   return startPromise;
@@ -15804,6 +15920,7 @@ async function spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key
   // a software fallback retry (a prior VAAPI run was rejected by this source).
   const hw = HW_ENCODE && !swFallback && !hwDecodeFailed.has(`${mode}:${id}`);
   const dir = path.join(TRANSCODE_DIR, key);
+  const catchup = respawn?.entry?.catchup || opts.catchup || null;
   if (respawn && respawn.fresh) {
     // Audio auto-pick restart under its new key: fresh dir, nothing to drain
     // (the caller's ffmpeg already exited).
@@ -15853,7 +15970,17 @@ async function spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key
   } else {
     ext = "mp4"; // series — see comment above
   }
-  const sourceUrl = streamUrl(mode, srcId, ext); // panel URL, or absolute path for disk
+  let sourceUrl = catchup ? null : streamUrl(mode, srcId, ext); // panel URL, or absolute path for disk
+  let catchupSkip = 0;
+  if (catchup) {
+    const actx = currentAccount();
+    const t = catchupLib.timeshiftUrl({
+      host: actx.host, user: actx.user, pass: actx.pass, streamId: id,
+      start: catchup.start, minutes: catchup.minutes, serverInfo: await panelServerInfo(actx),
+    });
+    sourceUrl = t.url;
+    catchupSkip = t.skipSecs;
+  }
   // Audio codec selection:
   //  - "stereo" (default): AAC 192/preset stereo. Max compatibility.
   //  - "surround": E-AC3 384k passthrough for AVR-connected Android TVs.
@@ -15942,7 +16069,13 @@ async function spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key
     // Do NOT add -reconnect_at_eof: a real EOF is the genuine end (live
     // HLS segments EOF every few seconds; a VOD's true end EOFs once), so
     // it would reconnect-loop forever (the reverted c5540f0).
-    args.push(...panelReconnectArgs());
+    if (catchup) {
+      // One plain GET: a reconnect would restart the archive stretch from its
+      // beginning. -seekable 0 forbids range requests;
+      // -f mpegts rejects an error page or placeholder clip; paced so the
+      // connection is not drained flat out.
+      args.push("-rw_timeout", "15000000", "-seekable", "0", "-readrate", "4", "-readrate_initial_burst", "90");
+    } else args.push(...panelReconnectArgs());
     // Live only: a corrupt-frame ratio must not abort the whole channel (exit 255
     // on "reference frames exceeds max" / mmco errors from flaky provider feeds).
     if (mode === "live") args.push(...liveTolerantArgs());
@@ -15967,7 +16100,11 @@ async function spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key
     if (effectiveOffsetSecs > 0 && mode !== "live") {
       args.push("-ss", String(effectiveOffsetSecs));
     }
+    if (catchup) args.push("-f", "mpegts");
     args.push("-i", sourceUrl, "-map", "0:v:0", "-map", `0:a:${audioTrack}?`);
+    // OUTPUT-side seek (decode and drop): an input-side one makes the mpegts
+    // demuxer reopen the connection.
+    if (catchupSkip > 0) args.push("-ss", String(catchupSkip));
     if (preset.copy) {
       args.push("-c:v", "copy", ...audioArgs);
     } else if (hwFull) {
@@ -16007,7 +16144,7 @@ async function spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key
     "-hls_time", "4",
     "-hls_segment_filename", path.join(dir, "seg_%05d.ts"),
   );
-  if (mode === "live") {
+  if (mode === "live" && !catchup) {
     // Live: sliding window (liveHlsListSize() x 4 s, default 80 s so a client live offset of 20-30 s plus a rebuffer stays inside it). Old segments age out
     // because there's no concept of rewinding past the live edge,
     // and disk space matters more than seek-back range. On respawn,
@@ -16068,7 +16205,8 @@ async function spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key
     discontinuities: new Set(),
     // Media sidecar (trick-play / markers) reads this transcode's segments;
     // owner account only (its ids are the ones the sidecar's cache uses).
-    analyze: isOwnerAccount(currentAccount()),
+    analyze: !catchup && isOwnerAccount(currentAccount()),
+    catchup, catchupTries: 0, failed: false,
     // Owner keys that fetched this transcoder's manifest/segments (bounded,
     // see noteOwner). /api/transcode/stop with no args stops only these.
     owners: new Set(),
@@ -16206,6 +16344,42 @@ async function spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key
       };
       setTimeout(reapWhenIdle, 30_000);
     };
+    // Catch-up: no in-place self-heal. A stretch that produced something is
+    // closed with ENDLIST (the player asks for the next one from where it
+    // ends); one that produced nothing is retried twice (the provider may
+    // still hold the connection we just left), then reported unavailable.
+    if (entry.catchup) {
+      if (entry.stopping) {
+        if (transcoders.get(key) === entry) { transcoders.delete(key); fs.rmSync(dir, { recursive: true, force: true }); }
+        return;
+      }
+      if (!connectFail) {
+        console.log(`[transcode ${key}] exit ${code} — archive stretch ended`);
+        try {
+          const m3u8 = path.join(dir, "index.m3u8");
+          if (!fs.readFileSync(m3u8, "utf8").includes("#EXT-X-ENDLIST")) fs.appendFileSync(m3u8, "#EXT-X-ENDLIST\n");
+        } catch {}
+        finishInert();
+        return;
+      }
+      const giveUp = () => {
+        entry.failed = true;
+        transcoderFailures.set(key, Date.now());
+        if (transcoders.get(key) === entry) transcoders.delete(key);
+        fs.rmSync(dir, { recursive: true, force: true });
+      };
+      console.log(`[transcode ${key}] exit ${code} — no archive data (try ${entry.catchupTries + 1})${tail ? ": " + tail : ""}`);
+      if (entry.catchupTries >= 2 || !recentViewer) return giveUp();
+      entry.catchupTries++;
+      entry.respawning = true;
+      setTimeout(() => {
+        if (transcoders.get(key) !== entry) return;
+        if (entry.stopping) return giveUp();
+        spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key, diskSel, { startNumber: 0, entry, fresh: true }, audioTrack, !!entry.swTried)
+          .catch(giveUp);
+      }, 2000 * entry.catchupTries);
+      return;
+    }
     // offsetSecs + elapsed (lib/vod-end.js): a resumed transcode's playlist
     // starts at its -ss anchor, so elapsed alone never reached the runtime.
     // Panel duration_secs (exact) first; TMDB runtime (movies) as fallback.
@@ -16409,7 +16583,7 @@ setInterval(() => {
 setInterval(() => {
   const now = Date.now();
   for (const [key, t] of transcoders) {
-    if (t.mode !== "live" || t.stopping || t.respawning) continue;
+    if (t.mode !== "live" || t.catchup || t.stopping || t.respawning) continue;
     if (now - (t.startedAt || 0) < STALL_GRACE_MS) continue;
     // Keep healing a wedged live transcode through the full idle grace —
     // a SIGTERM+respawn during a rebuffer rebuilds the rolling segment
@@ -16741,6 +16915,7 @@ app.get("/api/stream/:mode(live|movie|series|disk)/:id.:ext", async (req, res) =
   // one provider connection right now, before this player reaches the
   // provider (Disk titles are local files and never need it).
   if (req.params.mode !== "disk") preemptDiskDownloadsForViewer(`play ${req.params.mode}`);
+  await stopCatchupFor(req);
   // ...and a tile preview (any device) stops before the player starts: wait
   // for its ffmpeg (and so its provider connection) to be gone first.
   // (A local Disk file uses no provider connection: it stops a preview but

@@ -2832,9 +2832,13 @@ function paintEpgIntoRow(streamId, programs) {
       <div class="gp-time">${stTime}–${enTime}</div>
     `;
     block.title = `${stTime}–${enTime}\n${(p.title || "").trim()}${p.description ? "\n\n" + p.description.trim() : ""}`;
+    const archived = e <= nowMs && canRewind(flatStreams().find(c => String(c.id) === String(streamId)), p.start_ts);
+    if (archived) block.classList.add("replay");
     block.onclick = () => {
       const ch = flatStreams().find(c => String(c.id) === String(streamId));
-      if (ch) play("live", ch);
+      if (!ch) return;
+      if (archived) playCatchup(ch, p.start_ts, p.title);
+      else play("live", ch);
     };
     if (s > nowMs) {
       const bell = reminderBell(streamId, p);
@@ -5244,6 +5248,10 @@ async function play(mode, item, label, forceExt, useTranscode, diskSel, audioTra
     // server so it can switch the audio track or burn in an image sub.
     diskSel: diskSel || null,
   };
+  // Playback speed carries to the next play of the same title / series only.
+  state.playing.speed = prevPlaying && speedKey(prevPlaying) === speedKey(state.playing) ? prevPlaying.speed : 1;
+  applyPlaybackSpeed();
+  refreshDvr();
   // Identity token for the staleness check after resolveStreamUrl below —
   // a rapid double/triple click (or click-then-immediately-click-a-
   // different-title) fires play() again before the first call's await
@@ -5852,6 +5860,8 @@ function closePlayer() {
   state.playing = null;
   refreshLiveRemoteVisibility();
   refreshPlayerFavorite();
+  applyPlaybackSpeed();
+  refreshDvr();
   updateUrl();
   resumeHeroPreview();
 }
@@ -9369,6 +9379,7 @@ el.video.addEventListener("pause", () => sendProgress());
 el.video.addEventListener("playing", () => { if (state.playing) state.playing._endedUpNext = false; });
 el.video.addEventListener("seeking", () => { if (state.playing) state.playing._endedUpNext = false; });
 el.video.addEventListener("ended", () => {
+  if (state.playing && state.playing.catchup) { continueCatchup(); return; }
   sendProgress();
   // Series autoplay: when an episode finishes and there's a next one,
   // advance to it automatically (mirrors the Android TV behavior).
@@ -9420,3 +9431,265 @@ bootstrap().then(() => {
   else if (location.pathname.length > 1) applyPath();
   startReminderPolling();
 });
+
+// ── Playback speed (movies, series, Disk, and live behind the edge) ───
+const SPEEDS = [0.75, 1, 1.25, 1.5];
+const playerSpeedBtn = document.getElementById("player-speed");
+function speedKey(p) {
+  if (p.mode === "live") return `live:${p.item.id}`;
+  const series = p.item && p.item._series;
+  return series ? `${p.mode}-series:${series.id}` : `${p.mode}:${p.item.id}`;
+}
+function speedAllowed(p) {
+  return !!p && !state.castSession && (p.mode !== "live" || !!p.catchup);
+}
+function speedLabel(v) { return `${v}x`; }
+function applyPlaybackSpeed() {
+  const p = state.playing;
+  const v = speedAllowed(p) ? p.speed || 1 : 1;
+  // defaultPlaybackRate too: loading a new source resets playbackRate to it.
+  el.video.defaultPlaybackRate = v;
+  el.video.playbackRate = v;
+  el.video.preservesPitch = true;
+  playerSpeedBtn.hidden = !speedAllowed(p);
+  playerSpeedBtn.textContent = speedLabel(v);
+  playerSpeedBtn.classList.toggle("on", v !== 1);
+  playerSpeedBtn.setAttribute("aria-label", `Playback speed ${speedLabel(v)}`);
+}
+let speedMenuEl = null;
+function closeSpeedMenu() { if (speedMenuEl) { speedMenuEl.remove(); speedMenuEl = null; } }
+playerSpeedBtn.onclick = (e) => {
+  e.stopPropagation();
+  if (speedMenuEl) { closeSpeedMenu(); return; }
+  speedMenuEl = document.createElement("div");
+  speedMenuEl.className = "cc-menu quality-menu";
+  for (const v of SPEEDS) {
+    const b = document.createElement("button");
+    b.textContent = speedLabel(v);
+    if (v === (state.playing?.speed || 1)) b.classList.add("active");
+    b.onclick = () => { if (state.playing) state.playing.speed = v; applyPlaybackSpeed(); closeSpeedMenu(); };
+    speedMenuEl.appendChild(b);
+  }
+  el.player.appendChild(speedMenuEl);
+};
+document.addEventListener("click", (e) => { if (speedMenuEl && !speedMenuEl.contains(e.target)) closeSpeedMenu(); });
+el.video.addEventListener("loadedmetadata", applyPlaybackSpeed);
+
+// ── Rewind live TV (channels with catch-up; docs/CATCHUP.md) ──────────
+const dvr = {
+  root: document.getElementById("player-dvr"),
+  range: document.getElementById("dvr-range"),
+  when: document.getElementById("dvr-when"),
+  live: document.getElementById("dvr-live"),
+  earlier: document.getElementById("dvr-earlier"),
+};
+let _dvrTimer = null, _dvrDragging = false, _dvrBusy = 0, _dvrMenu = null;
+function archiveSecs(item) {
+  return item && Number(item.tv_archive) > 0 ? (Number(item.tv_archive_duration) || 1) * 86400 : 0;
+}
+function canRewind(item, atSecs) {
+  const span = archiveSecs(item);
+  return !!span && !state.castSession && atSecs > Date.now() / 1000 - span;
+}
+// Wall-clock position being watched.
+function dvrPosition() {
+  const p = state.playing;
+  if (!p) return 0;
+  const now = Date.now() / 1000;
+  if (p.catchup) return p.catchup.start + (p.catchup.ready ? el.video.currentTime : 0);
+  const sk = el.video.seekable;
+  const behind = sk && sk.length ? Math.max(0, sk.end(sk.length - 1) - el.video.currentTime - 12) : 0;
+  return now - behind;
+}
+function dvrTimeLabel(secs) {
+  const d = new Date(secs * 1000);
+  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+}
+function closeDvrMenu() { if (_dvrMenu) { _dvrMenu.remove(); _dvrMenu = null; } }
+function refreshDvr() {
+  const p = state.playing;
+  const span = p && p.mode === "live" && !state.castSession ? archiveSecs(p.item) : 0;
+  dvr.root.hidden = !span;
+  if (_dvrTimer) { clearInterval(_dvrTimer); _dvrTimer = null; }
+  closeDvrMenu();
+  if (!span) return;
+  const tick = () => {
+    const cur = state.playing;
+    if (!cur) return;
+    const now = Math.floor(Date.now() / 1000);
+    dvr.live.disabled = !cur.catchup;
+    elLiveBadge.hidden = !!cur.catchup;
+    // Behind live the rewind bar is the seek bar (the stretch's own length means nothing).
+    elScrubTrack.closest("#player-scrub-wrap").hidden = !!cur.catchup;
+    if (_dvrDragging) return;
+    const pos = Math.floor(dvrPosition());
+    dvr.range.min = String(now - span + 60);
+    dvr.range.max = String(now);
+    dvr.range.value = String(cur.catchup ? pos : now);
+    dvr.when.textContent = cur.catchup ? dvrTimeLabel(pos) : "Live";
+  };
+  tick();
+  _dvrTimer = setInterval(tick, 1000);
+}
+function goLive() {
+  const p = state.playing;
+  if (!p || p.mode !== "live") return;
+  play("live", p.item, p.item.name);
+}
+// Seek to a wall-clock time: inside what the player already holds when
+// possible, else a new archive stretch from there.
+function dvrSeek(target) {
+  const p = state.playing;
+  if (!p || p.mode !== "live" || !archiveSecs(p.item)) return;
+  const now = Date.now() / 1000;
+  if (target > now - 20) { if (p.catchup) goLive(); return; }
+  const sk = el.video.seekable;
+  const end = sk && sk.length ? sk.end(sk.length - 1) : 0;
+  if (p.catchup && p.catchup.ready) {
+    const off = target - p.catchup.start;
+    if (off >= 0 && off < end - 2) { el.video.currentTime = off; return; }
+  } else if (!p.catchup && sk && sk.length) {
+    const off = el.video.currentTime - (dvrPosition() - target);
+    if (off >= sk.start(0) + 2 && off < el.video.currentTime) { el.video.currentTime = off; return; }
+  }
+  playCatchup(p.item, target);
+}
+async function playCatchup(item, startSecs, title) {
+  if (state.castSession) { play("live", item); return; }
+  const prev = state.playing;
+  const same = !!prev && prev.mode === "live" && String(prev.item.id) === String(item.id);
+  const seq = ++_dvrBusy;
+  let r;
+  try {
+    const res = await fetch(`/api/catchup/${encodeURIComponent(item.id)}?start=${Math.floor(startSecs)}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    r = await res.json();
+  } catch {
+    if (seq !== _dvrBusy) return;
+    toast("Couldn't rewind this channel.", 3500);
+    if (!same) play("live", item);
+    return;
+  }
+  if (seq !== _dvrBusy || state.playing !== prev) return; // the viewer moved on
+  if (r.live) { play("live", item); return; }
+  // Everything the old pipeline holds goes before the new one starts: the
+  // provider allows one connection.
+  clearStallWatch();
+  clearProgressTracking();
+  clearPlaybackExtras(prev);
+  endLiveSession();
+  hideUpNext();
+  stopAllPreviews();
+  clearTimeout(state._noAudioTimer);
+  if (state.hls) { state.hls.destroy(); state.hls = null; }
+  el.video.removeAttribute("src");
+  el.video.load();
+  if (prev && !same) stopServerStreams({ mode: prev.mode, id: String(prev.item.id) });
+  const label = title ? `${item.name} · ${title}` : item.name;
+  const p = state.playing = {
+    mode: "live", item, label, ext: pickExt("live", item), transcode: true, quality: null,
+    audioTrack: 0, audioTracks: [], transcodeAnchorSecs: 0, fullDurationSecs: 0, diskSel: null,
+    speed: same ? prev.speed : 1,
+    catchup: { start: r.start, ready: false, retried: same && !!prev.catchup && prev.catchup.retried },
+  };
+  el.player.hidden = false;
+  if (!same) setPlayerMode("mini");
+  el.playerTitle.textContent = label;
+  el.playerAlt.hidden = true;
+  el.playerCC.hidden = true;
+  refreshScrubState();
+  showControls();
+  refreshLiveRemoteVisibility();
+  refreshPlayerFavorite();
+  applyPlaybackSpeed();
+  refreshDvr();
+  updateUrl();
+  if (el.spinner) el.spinner.hidden = false;
+  const fail = (message) => {
+    if (state.playing !== p) return;
+    toast(message, 4000);
+    goLive();
+  };
+  if (!(window.Hls && Hls.isSupported())) {
+    el.video.src = r.url;
+    el.video.addEventListener("error", () => fail("Not available to replay — back to live."), { once: true });
+    el.video.addEventListener("loadedmetadata", () => { if (state.playing === p) { el.video.currentTime = 0; p.catchup.ready = true; } }, { once: true });
+    el.video.play().catch(() => {});
+    return;
+  }
+  // startPosition 0: a growing playlist would otherwise start at its end.
+  const hls = new Hls({ lowLatencyMode: false, startPosition: 0, maxBufferLength: 30, manifestLoadingTimeOut: 35000, manifestLoadingMaxRetry: 0 });
+  state.hls = hls;
+  hls.loadSource(r.url);
+  hls.attachMedia(el.video);
+  hls.on(Hls.Events.MANIFEST_PARSED, () => {
+    p.catchup.ready = true;
+    el.video.play().catch(() => toast("Tap play to resume — browser blocked autoplay", 3500));
+  });
+  hls.on(Hls.Events.ERROR, (_e, data) => {
+    if (!data.fatal || state.hls !== hls || state.playing !== p) return;
+    if (data.response && data.response.code === 410) {
+      toast("Another device started watching — your stream stopped.", 5000);
+      closePlayer();
+      return;
+    }
+    // A long pause lets the server drop the stretch: ask again once from here.
+    if (p.catchup.ready && !p.catchup.retried) {
+      const at = dvrPosition();
+      p.catchup.retried = true;
+      playCatchup(item, at);
+      return;
+    }
+    fail("Not available to replay — back to live.");
+  });
+  hls.on(Hls.Events.FRAG_BUFFERED, () => { if (el.video.currentTime > 30) p.catchup.retried = false; });
+}
+// The stretch ran out: carry on from where it ended, or rejoin live.
+function continueCatchup() {
+  const p = state.playing;
+  const at = Math.floor(dvrPosition());
+  if (at > Date.now() / 1000 - 90 || at - p.catchup.start < 30) goLive();
+  else playCatchup(p.item, at);
+}
+async function dvrProgrammes(item) {
+  try {
+    const r = await fetch(`/api/catchup/${encodeURIComponent(item.id)}/programmes`);
+    return r.ok ? (await r.json()).programmes || [] : [];
+  } catch { return []; }
+}
+document.getElementById("dvr-startover").onclick = async () => {
+  const p = state.playing;
+  if (!p) return;
+  const pos = dvrPosition();
+  const list = await dvrProgrammes(p.item);
+  const cur = list.filter((x) => x.start_ts <= pos && x.stop_ts > pos).pop();
+  if (state.playing !== p) return;
+  if (!cur) { toast("No guide information for this programme.", 3000); return; }
+  playCatchup(p.item, cur.start_ts, cur.title);
+};
+for (const b of dvr.root.querySelectorAll("[data-jump]")) {
+  b.onclick = () => dvrSeek(dvrPosition() + Number(b.dataset.jump));
+}
+dvr.live.onclick = goLive;
+dvr.range.addEventListener("input", () => { _dvrDragging = true; dvr.when.textContent = dvrTimeLabel(Number(dvr.range.value)); });
+dvr.range.addEventListener("change", () => { _dvrDragging = false; dvrSeek(Number(dvr.range.value)); });
+dvr.earlier.onclick = async (e) => {
+  e.stopPropagation();
+  if (_dvrMenu) { closeDvrMenu(); return; }
+  const p = state.playing;
+  if (!p) return;
+  const list = (await dvrProgrammes(p.item)).slice().reverse();
+  if (state.playing !== p || _dvrMenu) return;
+  if (!list.length) { toast("No earlier programmes in the guide.", 3000); return; }
+  _dvrMenu = document.createElement("div");
+  _dvrMenu.className = "cc-menu dvr-menu";
+  for (const x of list.slice(0, 200)) {
+    const b = document.createElement("button");
+    b.textContent = `${dvrTimeLabel(x.start_ts)}  ${x.title || "Untitled"}`;
+    b.onclick = () => { closeDvrMenu(); playCatchup(p.item, x.start_ts, x.title); };
+    _dvrMenu.appendChild(b);
+  }
+  el.player.appendChild(_dvrMenu);
+};
+document.addEventListener("click", (e) => { if (_dvrMenu && !_dvrMenu.contains(e.target)) closeDvrMenu(); });

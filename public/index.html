@@ -280,6 +280,17 @@
         <span id="player-time"></span>
         <span id="player-live-badge" hidden>● LIVE</span>
       </div>
+      <div id="player-dvr" hidden>
+        <button id="dvr-startover" type="button">Start over</button>
+        <button type="button" data-jump="-600">-10 min</button>
+        <button type="button" data-jump="-60">-1 min</button>
+        <button type="button" data-jump="-10">-10 s</button>
+        <input id="dvr-range" type="range" step="10" aria-label="Rewind within the archive">
+        <span id="dvr-when">Live</span>
+        <button type="button" data-jump="30">+30 s</button>
+        <button id="dvr-earlier" type="button">Earlier</button>
+        <button id="dvr-live" type="button">Go live</button>
+      </div>
       <div class="player-bar">
         <button id="player-playpause" aria-label="Play/Pause">▶</button>
         <span id="player-title"></span>
@@ -293,6 +304,7 @@
         <button id="player-remote" title="Channel remote (↑/↓)" hidden>Remote</button>
         <button id="player-audio" title="Audio track" hidden>Audio</button>
         <button id="player-quality" title="Video quality">Auto</button>
+        <button id="player-speed" type="button" title="Playback speed" hidden>1x</button>
         <button id="player-alt" title="Try HLS variant">HLS</button>
         <button id="cast-here">Cast</button>
         <button id="player-theater" title="Theater (large)" aria-label="Theater mode">⤢</button>
