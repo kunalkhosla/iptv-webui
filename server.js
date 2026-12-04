@@ -15889,8 +15889,9 @@ async function stopCatchupFor(req) {
     if (hit) blockCatchupKey(p.key);
     return hit;
   });
-  for (const [key, t] of transcoders) if (left(t)) blockCatchupKey(key);
+  const keys = [...transcoders].filter(([, t]) => left(t)).map(([key]) => key);
   await stopAndWait(left, "catchup-left");
+  keys.forEach(blockCatchupKey); // after the exit handler, which clears failures
 }
 // Panel audio-track index (?at=) — the Nth audio stream to map. 0 (or
 // absent/invalid) = the default first track, i.e. today's behavior.
