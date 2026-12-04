@@ -5182,6 +5182,13 @@ async function play(mode, item, label, forceExt, useTranscode, diskSel, audioTra
   clearProgressTracking();
   stopAllPreviews();
   const prevPlaying = state.playing;
+  // An archive playlist keeps reloading (it has no end yet), which would restart
+  // its transcode behind the new stream: release it before anything is awaited.
+  if (prevPlaying?.catchup) {
+    if (state.hls) { state.hls.destroy(); state.hls = null; }
+    el.video.removeAttribute("src");
+    el.video.load();
+  }
   clearPlaybackExtras(prevPlaying);
   // A re-play of the same title (codec / stall fallback, audio or quality
   // switch) is not a new player start for "Still watching?".
@@ -9641,6 +9648,7 @@ async function playCatchup(item, startSecs, title) {
   if (!(window.Hls && Hls.isSupported())) {
     el.video.src = r.url;
     el.video.addEventListener("error", async () => {
+      if (state.playing !== p) return; // never fetch a stretch already left
       // The video element hides the status: ask whether we were displaced.
       const status = await fetch(r.url).then((x) => x.status, () => 0);
       if (state.playing !== p) return;

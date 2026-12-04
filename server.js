@@ -15834,6 +15834,9 @@ let catchupSpawnChain = Promise.resolve();
 function cancelPendingCatchup(match) {
   for (const p of catchupPending) if (match(p)) p.cancelled = true;
 }
+// A stretch the viewer left must not come back from a stale playlist reload:
+// refused (like a dead source) until GET /api/catchup asks for it again.
+function blockCatchupKey(key) { transcoderFailures.set(key, Date.now()); }
 // One archive spawn at a time: each drains what the previous one started, so two
 // quick jumps can never leave two provider connections.
 function queueCatchupSpawn(id, key, owner, run) {
@@ -15880,8 +15883,14 @@ function callerOwns(req) {
 async function stopCatchupFor(req) {
   const mine = callerOwns(req);
   const sameChannel = (id) => req.params.mode === "live" && String(id) === String(req.params.id);
-  cancelPendingCatchup((p) => sameChannel(p.id) || mine(p.owner));
-  await stopAndWait((t) => !!t.catchup && (sameChannel(t.id) || [...(t.owners || [])].some(mine)), "catchup-left");
+  const left = (t) => !!t.catchup && (sameChannel(t.id) || [...(t.owners || [])].some(mine));
+  cancelPendingCatchup((p) => {
+    const hit = sameChannel(p.id) || mine(p.owner);
+    if (hit) blockCatchupKey(p.key);
+    return hit;
+  });
+  for (const [key, t] of transcoders) if (left(t)) blockCatchupKey(key);
+  await stopAndWait(left, "catchup-left");
 }
 // Panel audio-track index (?at=) — the Nth audio stream to map. 0 (or
 // absent/invalid) = the default first track, i.e. today's behavior.
@@ -16875,6 +16884,11 @@ app.get("/api/admin/sidecar", (req, res) => {
 app.post("/api/transcode/stop", express.json(), (req, res) => {
   const owner = ownerKeyOf(req);
   const r = handleStopRequest(req.body, { transcoders, streams, owner, stop: stopTranscoder });
+  // Also an archive stretch that is still queued behind a drain.
+  if (!r.error) {
+    const named = req.body?.mode === "live" && req.body?.id != null ? String(req.body.id) : null;
+    if (named || req.body?.mode == null) cancelPendingCatchup((p) => (named ? p.id === named : p.owner === owner));
+  }
   if (r.error) console.log(`[transcode-stop] rejected ${owner}: ${r.error}`);
   res.status(r.status).json(r.body);
 });
