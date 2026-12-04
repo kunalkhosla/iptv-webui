@@ -366,7 +366,7 @@ test("re-keying updates keyTrack with the key", () => {
 });
 
 test("server wires keyTrack into segment URLs and the auto alias", () => {
-  assert.match(SERVER, /segmentQuery\(\{ quality, offsetSecs, audio, diskSel, audioTrack: t\.keyTrack \|\| 0 \}\)/);
+  assert.match(SERVER, /segmentQuery\(\{ quality, offsetSecs, audio, diskSel, audioTrack: t\.keyTrack \|\| 0, catchupStart: cs \}\)/);
   assert.match(SERVER, /aliasedTrack: aliased && !aliased\.stopping \? \(aliased\.keyTrack \|\| 0\)/);
   assert.match(SERVER, /entry\.keyTrack = audioTracksLib\.keyTrackOf\(key\)/);
 });

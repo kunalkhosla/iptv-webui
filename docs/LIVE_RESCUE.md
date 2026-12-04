@@ -86,5 +86,6 @@ The alternates query is the only request it makes (metadata, no stream).
 
 ## Catch-up flags
 
-Live index streams carry `tv_archive` and `tv_archive_duration` (0 on this
-provider today), so the cache shows it if the provider ever enables archive.
+Live index streams carry `tv_archive` and `tv_archive_duration`; channels that
+set them get rewind (docs/CATCHUP.md). The rescue detector is off while behind
+live.

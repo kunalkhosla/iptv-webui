@@ -171,6 +171,12 @@ copies of the same channel (same region prefix, so `UK: ZEE TV` is never offered
 for `IN: ZEE TV`) ranked by that score, and the client switches to the best one
 with a 10 s undo. No synthetic probing. See [docs/LIVE_RESCUE.md](docs/LIVE_RESCUE.md).
 
+## Rewind live TV and playback speed
+
+Channels the provider archives get Start over, jump back, scrub and Go live in
+the live player, and past guide programmes play. Movies, series and Disk titles
+play at 0.75x to 1.5x. [docs/CATCHUP.md](docs/CATCHUP.md).
+
 ## Programme reminders
 
 "Remind me" on a future guide programme (`/api/reminders`, per profile). Two

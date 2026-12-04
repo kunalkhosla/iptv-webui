@@ -3882,3 +3882,19 @@ body.filter-open #scrim { opacity: 1; pointer-events: auto; }
   .tmdb-title { flex-direction: column; align-items: center; }
   .tmdb-title-poster { flex-basis: auto; width: 140px; }
 }
+
+/* Playback speed + rewind live TV */
+#player-speed.on { color: var(--accent); border-color: rgba(var(--accent-rgb),.45); }
+#player-dvr {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 0 10px 2px; position: relative; z-index: 1; pointer-events: auto;
+}
+#player-dvr[hidden] { display: none; }
+#player-dvr button { font-size: 11.5px; padding: 4px 8px; white-space: nowrap; }
+#player-dvr button:disabled { opacity: .45; }
+#dvr-range { flex: 1 1 120px; min-width: 100px; accent-color: var(--accent); }
+#dvr-when { font: 500 11px/1 var(--font-body); font-variant-numeric: tabular-nums; color: rgba(255,255,255,.85); min-width: 56px; text-align: center; }
+.cc-menu.dvr-menu { max-height: 50%; overflow-y: auto; max-width: min(360px, calc(100% - 20px)); }
+.dvr-menu button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; text-align: left; }
+#player[data-mode="mini"] #player-dvr #dvr-range { flex-basis: 100%; order: 10; }
+.guide-program.replay::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); opacity: .55; }

@@ -18,7 +18,7 @@ body for "browser-looking" UAs.
 | --- | --- | --- |
 | `GET ${PANEL}/player_api.php?username=${USER}&password=${PASS}` | `{user_info, server_info}` | No `action` → auth/health probe. `user_info` has `exp_date` (Unix), `active_cons`, `max_connections`, `allowed_output_formats: ["m3u8","ts"]`. |
 | `GET …&action=get_live_categories` | `[{category_id, category_name, parent_id}]` | |
-| `GET …&action=get_live_streams[&category_id=N]` | `[{stream_id, name, stream_icon, epg_channel_id, added, category_id, tv_archive, tv_archive_duration, ...}]` | `tv_archive=0` for every channel on this account → no catch-up. |
+| `GET …&action=get_live_streams[&category_id=N]` | `[{stream_id, name, stream_icon, epg_channel_id, added, category_id, tv_archive, tv_archive_duration, ...}]` | `tv_archive=1` marks channels with catch-up (`tv_archive_duration` days); a small set of Indian channels as of 2026-12. See docs/CATCHUP.md. |
 | `GET …&action=get_short_epg&stream_id=N[&limit=M]` | `{epg_listings: [{title, description, start, end, ...}]}` | `title` + `description` are **base64**. Most channels return 0–2 entries. |
 | `GET …&action=get_simple_data_table&stream_id=N` | `{epg_listings: [...]}` | Full-week EPG for one channel. Larger payload (~70KB). Same base64 fields. Has `has_archive: 0/1` per programme (always 0 here). |
 
@@ -48,9 +48,8 @@ ${PANEL}/series/${USER}/${PASS}/<episode_id>.<ext> # ext from container_extensio
 ${PANEL}/timeshift/${USER}/${PASS}/<duration_min>/YYYY-MM-DD:HH-MM/<stream_id>.ts
 ```
 
-`timeshift/...` redirects to the Cloudflare TOS placeholder on this panel
-— this account does not have catch-up provisioned (matches the
-`tv_archive: 0` flag on every live stream).
+The start is wall-clock time in the panel's `server_info.timezone`. Used by
+rewind live TV (docs/CATCHUP.md); not yet verified against the real panel.
 
 ## Bulk export (not currently consumed — opportunities)
 
@@ -107,5 +106,4 @@ server_info}` payload — these were all classified that way:
    on this account** across 30 categories sampled. Skipping for now;
    re-evaluate if a different panel ever surfaces subtitle URLs.
 
-Dead ends (don't build for these): catch-up TV (`tv_archive: 0`
-everywhere), PVR, account self-service, Enigma2 export.
+Dead ends (don't build for these): PVR, account self-service, Enigma2 export.
