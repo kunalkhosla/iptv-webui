@@ -8,7 +8,7 @@ test("titleLink builds /open/<type>/<id> for title pages only", () => {
   assert.equal(titleLink("https://k.example/", "movie", 12), "https://k.example/open/movie/12");
   assert.equal(titleLink("https://k.example", "series", "7"), "https://k.example/open/series/7");
   assert.equal(titleLink("https://k.example", "disk", 4503599627370495), "https://k.example/open/disk/4503599627370495");
-  assert.equal(titleLink("https://k.example", "live", 1), "");
+  assert.equal(titleLink("https://k.example", "live", 1), "https://k.example/open/live/1");
   assert.equal(titleLink("", "movie", 1), "");
   assert.equal(titleLink("https://k.example", "movie", "1/../x"), "");
 });

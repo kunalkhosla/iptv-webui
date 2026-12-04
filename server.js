@@ -609,6 +609,9 @@ const { pickTrailerKey, selectNewTrailers, backfillCandidates, applyReleaseInfo,
 const { createInfoStore, getInfoStaleIfError, isUsableInfo } = require("./lib/info-cache");
 const audioTracksLib = require("./lib/audio-tracks");
 const notifyMeLib = require("./lib/notify-me");
+const matchLib = require("./lib/match-alerts");
+const movieNightLib = require("./lib/movie-night");
+const top10Lib = require("./lib/top10");
 const newEpisodesLib = require("./lib/new-episodes");
 const infoStore = createInfoStore({ dir: path.join(DATA_DIR, "info-cache") });
 // "<account>|<episode id>" -> series id, from every series info fetched. Lets
@@ -2870,6 +2873,8 @@ function emptyUserState() {
     seriesSeen: {},
     // "Notify me when it lands on Khouch" list (lib/notify-me.js).
     notifyMe: [],
+    // Teams / keywords this profile follows for match alerts (lib/match-alerts.js).
+    matchFollows: [],
   };
 }
 function normalizeSeriesSeen(v) {
@@ -2907,6 +2912,7 @@ function normalizeUserState(d) {
     audioLangPrefs: audioTracksLib.normalizeAudioLangPrefs(d?.audioLangPrefs) || e.audioLangPrefs,
     seriesSeen: normalizeSeriesSeen(d?.seriesSeen),
     notifyMe: notifyMeLib.normalizeList(d?.notifyMe),
+    matchFollows: matchLib.normalizeFollows(d?.matchFollows),
   };
 }
 
@@ -6780,7 +6786,7 @@ app.get("/branding.local.js", (_req, res) => {
 // negotiation involved.
 const SPA_ASSET_VERSION = process.env.GIT_SHA || "dev";
 const SPA_HTML = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8")
-  .replace(/(href|src)="\/(style\.css|fonts\.css|app\.js|nf-helpers\.js|rescue-logic\.js|pause-keepalive\.js|theatre-portraits\.js)"/g,
+  .replace(/(href|src)="\/(style\.css|fonts\.css|app\.js|nf-helpers\.js|rescue-logic\.js|pause-keepalive\.js|theatre-portraits\.js|extras\.js)"/g,
     (_m, attr, file) => `${attr}="/${file}?v=${SPA_ASSET_VERSION}"`);
 function sendSpaShell(res) {
   res.type("html").setHeader("Cache-Control", "no-cache, must-revalidate").send(SPA_HTML);
@@ -6893,7 +6899,7 @@ app.get("/api/bootstrap", async (req, res, next) => {
         // categories-only refresh (?lite=1) and ignores userState.
         if (!req.query.lite) clearPendingListAdds(pid);
         // Server-owned internals stay home; the Notify-me list goes out in its public shape.
-        const { seriesSeen, notifyMe, ...st } = getProfileState(pid);
+        const { seriesSeen, notifyMe, matchFollows, ...st } = getProfileState(pid);
         return { ...st, notifyMe: (notifyMe || []).map(notifyMeLib.publicView) };
       })(),
       // Authoritative chip-filter and kids-cert configuration. Both
@@ -6927,6 +6933,66 @@ const KID_CAT_RE = /\bkids?\b|\bcartoon\b|\banimat|\btoddler\b|\bbaby\b|\bfamily
 const ADULT_NAME_RE = /\b(?:adult|xxx|porn|porno|erotic|18\+|nsfw|hentai|playboy|hustler|brazzers|naked|nude|sex|onlyfans|fetish|kink|swingers?)\b|18\+/i;
 // Extra spellings seen on live channel / category names (kid playback only).
 const ADULT_LIVE_RE = /adults?\b|\+\s?18|\bxx+\b|porn|\b(?:dorcel|penthouse|vivid|redlight|red light|babestation|private tv|reality kings|bang ?bros|sexy|erox|venus)\b/i;
+
+// ── Top 10 in your house ────────────────────────────────────────────────────
+// Every tile is gated for the viewing profile (kid certs strictly: unrated is
+// hidden; title language; no camera copies), then numbered.
+function top10Rail(req, modes) {
+  const profile = findProfile(req.profileId);
+  const st = getProfileState(req.profileId);
+  const kidBlocked = makeKidsBlocker(profile);
+  const household = profiles.profiles.filter((p) => p.ownerUserId === req.user.id)
+    .map((p) => ({ id: p.id, state: getProfileState(p.id) }));
+  const actx = currentAccount();
+  const ranked = [];
+  for (const mode of modes) {
+    const ix = indexes[mode];
+    if (!ix?.byId?.size) continue;
+    const gate = vodGateFor(st, mode);
+    const hidden = makeVariantHider(ix, (x) => gate.passes(x) && !kidBlocked({ us_cert: vodCert(actx, mode, x) }), gate.isoSet);
+    const rows = top10Lib.tally({
+      profiles: household, mode,
+      lastPlayed: getLastPlayedFor(actx)[mode] || {},
+      canon: (id) => { const x = ix.byId.get(id); return x ? (x.isAlt ? x.canonicalId : x.id) : null; },
+    });
+    for (const row of rows) {
+      const s = hidden.resolve(ix.byId.get(row.id));
+      if (!s || !gate.passes(s) || gate.isLowQuality(s) || kidBlocked({ us_cert: vodCert(actx, mode, s) })) continue;
+      ranked.push({ ...row, tile: vodTile(actx, mode, s) });
+    }
+  }
+  ranked.sort((a, b) => b.viewers - a.viewers || b.last - a.last);
+  const items = top10Lib.ranked(ranked.map((r) => r.tile));
+  return items ? { title: "Top 10 in your house", category_id: "__rail-top10", numbered: true, total: items.length, items } : null;
+}
+// The profile's own browse gates for VOD (same picks as /api/home).
+function vodGateFor(st, mode) {
+  const own = st.filter?.groups?.[mode];
+  const keys = new Set(Array.isArray(own) && own.length ? own : (st.filter?.groups?.live || []));
+  const onboarded = !!st.filter?.onboarded && keys.size > 0;
+  const cats = loadCategoriesFromDiskSync(mode);
+  const catName = new Map(cats.map((c) => [String(c.category_id), c.category_name]));
+  const allowed = onboarded
+    ? new Set(cats.filter((c) => homeGroupKeysOf(c.category_name).some((k) => keys.has(k))).map((c) => String(c.category_id)))
+    : null;
+  const langPass = onboarded ? makeTitleLangFilter(keys) : () => true;
+  return {
+    passes: (s) => (!allowed || allowed.has(String(s.category_id))) && langPass(s.name),
+    isLowQuality: (s) => isLowQuality(s, catName.get(String(s.category_id))),
+    isoSet: onboarded ? new Set([...keys].map((k) => LANG_TAG_TO_ISO[k]).filter(Boolean)) : null,
+  };
+}
+// tmdbCache is keyed by the OWNER panel's ids (see /api/open).
+const vodMeta = (actx, mode, s) => (isOwnerAccount(actx) ? tmdbCache[`${mode}:${s.id}`] || null : null);
+const vodCert = (actx, mode, s) => effCert(vodMeta(actx, mode, s)) || s.us_cert || null;
+function vodTile(actx, mode, s) {
+  const t = vodMeta(actx, mode, s);
+  return {
+    id: s.id, name: s.name, icon: s.icon || null, year: s.year || null,
+    poster: tilePoster(mode, s, t), us_cert: vodCert(actx, mode, s),
+    container: s.container || null, tags: s.tags || ["other"], mode,
+  };
+}
 
 // Pre-built home rails per profile. Mirrors what the web client's
 // renderRails() composes — Continue Watching, My List, Favorites,
@@ -8249,44 +8315,14 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     }
   }
 
-  // Popular in your house — titles at least 2 profiles of THIS household (same
-  // login) have watched in the last 3 weeks. Who watched what comes from each
-  // profile's recents/progress/lastEpisode/watched; when comes from the
-  // household's per-title last-played timestamps (a finished movie drops out of
-  // `progress`, so progress alone misses it). Variants of a title count as one.
+  // Top 10 in your house — this household's own viewing over the last 30
+  // days (lib/top10.js, docs/TOP10.md). The movie payload also carries the
+  // movies + series list the apps' mixed Home shows.
+  let houseTop10 = null;
   if ((mode === "movie" || mode === "series") && ix.byId && req.user) {
-    const since = Date.now() - 21 * 86400000;
-    const lp = getLastPlayedFor(currentAccount())[mode] || {};
-    const tally = new Map(); // canonical stream id -> { viewers:Set, last }
-    const canonId = (id) => { const s0 = ix.byId.get(id); return s0 ? (s0.isAlt ? s0.canonicalId : id) : null; };
-    const bump = (id, pid, t) => {
-      const cid = canonId(id);
-      if (cid == null || !(t > since)) return;
-      const e = tally.get(cid) || { viewers: new Set(), last: 0 };
-      e.viewers.add(pid); e.last = Math.max(e.last, t); tally.set(cid, e);
-    };
-    for (const pr of profiles.profiles) {
-      if (pr.ownerUserId !== req.user.id) continue;
-      const st = getProfileState(pr.id);
-      const seenIds = new Set();
-      (st.recents?.[mode] || []).forEach((id) => seenIds.add(parseInt(id, 10)));
-      for (const k of Object.keys(st.progress || {})) if (k.startsWith(mode + ":")) seenIds.add(parseInt(k.slice(mode.length + 1), 10));
-      for (const w of st.watched || []) { const w2 = String(w); if (w2.startsWith(mode + ":")) seenIds.add(parseInt(w2.slice(mode.length + 1), 10)); }
-      for (const [sid, le] of Object.entries(st.lastEpisode || {})) {
-        if (mode === "series") bump(parseInt(sid, 10), pr.id, le?.when || 0);
-      }
-      for (const id of seenIds) if (Number.isFinite(id)) bump(id, pr.id, lp[id] || lp[String(id)] || 0);
-    }
-    const tiles = [...tally.entries()]
-      .filter(([, e]) => e.viewers.size >= 2)
-      .sort((a, b) => b[1].viewers.size - a[1].viewers.size || b[1].last - a[1].last)
-      .map(([id]) => variantHidden.resolve(ix.byId.get(id)))
-      .filter((s) => s && titleLangPasses(s.name) && !isLQ(s))
-      .map((s) => tileFor(s, null))
-      .filter((t) => t && !isKidBlocked(t));
-    const seenH = new Set();
-    const uniq = tiles.filter((t) => (seenH.has(t.id) ? false : (seenH.add(t.id), true)));
-    if (uniq.length >= 4) rails.push({ title: "Popular in your house", total: uniq.length, items: uniq.slice(0, 20) });
+    const top = top10Rail(req, [mode]);
+    if (top) rails.push(top);
+    if (mode === "movie") houseTop10 = top10Rail(req, ["movie", "series"]);
   }
 
   // Streaming buzz — "Popular on Netflix / Prime / Max / …" from TMDB's
@@ -9183,6 +9219,8 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     hero,
     chips,
     collections,
+    // Movies + series together, for the apps' mixed Home tab.
+    house_top10: houseTop10 || undefined,
   });
   if (heroColdWait) {
     heroColdWait.then(send, send).catch((e) => { console.warn(`[home] send: ${e.message}`); if (!res.headersSent) res.status(500).json({ error: "home failed" }); });
@@ -10864,7 +10902,7 @@ function haNotifyServiceFor(r, profile) {
     fallback: process.env.HA_NOTIFY_SERVICE,
   });
 }
-async function sendHaNotify(service, title, message, tag, group = "khouch-reminders") {
+async function sendHaNotify(service, title, message, tag, group = "khouch-reminders", link = "") {
   const base = String(process.env.HA_URL || "").replace(/\/+$/, "");
   const token = process.env.HA_TOKEN;
   if (!base || !token || !service || !/^[a-z0-9_]+$/.test(service)) return false;
@@ -10872,7 +10910,8 @@ async function sendHaNotify(service, title, message, tag, group = "khouch-remind
     method: "POST",
     signal: AbortSignal.timeout(10_000),
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ title, message, data: { tag, group } }),
+    // url = iOS, clickAction = Android companion app.
+    body: JSON.stringify({ title, message, data: { tag, group, ...(link ? { url: link, clickAction: link } : {}) } }),
   });
   if (!r.ok) console.warn(`[reminders] HA notify ${service} -> HTTP ${r.status}`);
   return r.ok;
@@ -11022,6 +11061,288 @@ app.post("/api/reminders/:id/ack", (req, res) => {
   if (!r) return res.status(404).json({ error: "not found" });
   if (!r.ackedAt) { r.ackedAt = Date.now(); scheduleRemindersSave(); }
   res.json(remindersPayload(req.profileId));
+});
+
+// ── Match alerts (docs/MATCH_ALERTS.md) ─────────────────────────────────────
+// A profile follows teams / keywords. The cached owner guide is scanned (no
+// panel traffic at all); one push per match goes through the reminder HA path
+// ~10 min before the start, linking to /open/live/<best channel>.
+const matchSentFile = path.join(DATA_DIR, "match-alerts.json");
+const matchStore = loadJsonStore(matchSentFile, "match-alerts", (d) => !!d && Array.isArray(d.sent)) || { sent: [] };
+function saveMatchStore() {
+  try {
+    fs.writeFileSync(matchSentFile + ".tmp", JSON.stringify(matchStore));
+    fs.renameSync(matchSentFile + ".tmp", matchSentFile);
+  } catch (e) { console.warn(`save match-alerts failed: ${e.message}`); }
+}
+// Which live channels this profile browses, and which are in its languages.
+function liveGateFor(profileId) {
+  const st = getProfileState(profileId);
+  const keys = new Set(st.filter?.groups?.live || []);
+  const onboarded = !!st.filter?.onboarded && keys.size > 0;
+  const cats = loadCategoriesFromDiskSync("live");
+  const catKeys = new Map(cats.map((c) => [String(c.category_id), homeGroupKeysOf(c.category_name)]));
+  const langPass = onboarded ? makeTitleLangFilter(keys) : () => true;
+  const catNames = new Map(cats.map((c) => [String(c.category_id), c.category_name]));
+  return {
+    categoryName: (s) => catNames.get(String(s.category_id)) || "",
+    allowed: (s) => !onboarded || ((catKeys.get(String(s.category_id)) || []).some((k) => keys.has(k)) && langPass(s.name)),
+    prefers: (s) => onboarded && langPass(s.name) && ((catKeys.get(String(s.category_id)) || []).some((k) => keys.has(k))
+      || (s.tags || []).some((t) => keys.has(t))),
+  };
+}
+// Channels a kid profile may be offered: ones it browses, never adult ones
+// (the Parental PIN's live rule, applied whether or not a PIN is set).
+function kidLiveOk(gate, s) {
+  if (s.is_adult || !gate.allowed(s)) return false;
+  return ![s.name || "", gate.categoryName(s)].some((n) => ADULT_NAME_RE.test(n) || ADULT_LIVE_RE.test(n));
+}
+// Owner live streams by guide channel, rebuilt when the guide or index changes.
+let matchGuideCache = null;
+function matchGuide() {
+  const ix = getIndexesFor(ownerAccount).live;
+  if (!ix.ready || !epgIndex.size) return null;
+  const c = matchGuideCache;
+  if (c && c.byId === ix.byId && c.size === ix.byId.size && c.built === epgIndexBuiltAt && Date.now() - c.at < 5 * 60e3) return c;
+  const streams = new Map();
+  for (const s of ix.byId.values()) {
+    const eid = s.epg_channel_id;
+    if (!eid || !epgIndex.has(eid)) continue;
+    const arr = streams.get(eid);
+    if (arr) arr.push(s); else streams.set(eid, [s]);
+  }
+  const channels = [...streams].map(([guideId, list]) => ({ guideId, name: list[0].name, programmes: epgIndex.get(guideId) }));
+  return (matchGuideCache = { byId: ix.byId, size: ix.byId.size, built: epgIndexBuiltAt, at: Date.now(), streams, channels, events: new Map() });
+}
+function matchEventsFor(follows, now = Date.now()) {
+  const g = matchGuide();
+  if (!g || !follows.length) return { guide: g, events: [] };
+  const key = follows.map((f) => f.id).sort().join(",");
+  let hit = g.events.get(key);
+  // The scan is the costly part; the 5-minute guide cache bounds its age.
+  if (!hit || now - hit.at > 5 * 60e3) {
+    hit = { at: now, events: matchLib.findEvents({ follows, channels: g.channels, now }) };
+    if (g.events.size > 50) g.events.clear();
+    g.events.set(key, hit);
+  }
+  return { guide: g, events: hit.events };
+}
+// The channel to send this profile to: a known-dead copy only when every copy
+// is (it may be back by kick-off, and the match must not vanish); then the
+// viewing health score, its languages, picture quality, and a guide that
+// agrees with the event's start. Null when nothing is watchable for it.
+function matchChannelFor(guide, ev, profileId, gate) {
+  const kid = isKidProfile(profileId);
+  const now = Date.now();
+  const QUALITY = { 1: 0, 2: 4, 3: 6, 4: 2 }; // FHD first: 4K copies buffer more
+  let best = null, count = 0;
+  for (const eid of ev.guideIds) {
+    for (const s of guide.streams.get(eid) || []) {
+      if (kid && !kidLiveOk(gate, s)) continue;
+      const dead = liveDeadState(s.id);
+      count++;
+      const prefix = liveRescue.splitPrefix(s.name).prefix;
+      const score = liveRescue.scoreFor(liveHealth, liveHealthKey(ownerAccount, s.id), now).score
+        + (gate.prefers(s) ? 20 : 0) + (gate.allowed(s) ? 10 : 0)
+        + (["EN", "UK", "US", "ENGLISH"].includes(prefix) ? 8 : 0)
+        + QUALITY[liveRescue.qualityTier(s.name)]
+        + (ev.starts[eid] === ev.start ? 5 : 0) - (dead === "unavailable" ? 1000 : dead ? 25 : 0);
+      if (!best || score > best.score || (score === best.score && s.id < best.stream.id)) best = { stream: s, score };
+    }
+  }
+  return best ? { stream: best.stream, count } : null;
+}
+function matchPayload(profileId) {
+  const available = isOwnerAccount(currentAccount());
+  const follows = getProfileState(profileId).matchFollows || [];
+  const upcoming = [];
+  if (available) {
+    const { guide, events } = matchEventsFor(follows);
+    const now = Date.now();
+    const gate = events.length ? liveGateFor(profileId) : null; // reads categories: once per request
+    for (const ev of events) {
+      if (ev.stop <= now) continue;
+      const ch = matchChannelFor(guide, ev, profileId, gate);
+      if (!ch) continue;
+      upcoming.push({
+        key: `${ev.key}@${Math.floor(ev.start / 1000)}`,
+        title: ev.name,
+        start_ts: Math.floor(ev.start / 1000),
+        stop_ts: Math.floor(ev.stop / 1000),
+        live: ev.start <= now,
+        stream_id: ch.stream.id,
+        channel: liveChannelLabel(ch.stream.name),
+        icon: ch.stream.icon || null,
+        channel_count: ch.count,
+        follow: follows.find((f) => ev.followIds.includes(f.id))?.label || "",
+      });
+      if (upcoming.length >= 20) break;
+    }
+  }
+  const have = new Set(follows.map((f) => f.id));
+  return { available, follows, suggestions: matchLib.SUGGESTIONS.filter((l) => !have.has(matchLib.followId(l))), upcoming };
+}
+app.get("/api/match-alerts", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!req.profileId) return res.json({ available: false, follows: [], suggestions: [], upcoming: [] });
+  res.json(matchPayload(req.profileId));
+});
+app.post("/api/match-alerts/follows", express.json({ limit: "2kb" }), (req, res) => {
+  if (!req.profileId) return res.status(400).json({ error: "no profile" });
+  const [follow] = matchLib.normalizeFollows([req.body?.label]);
+  if (!follow) return res.status(400).json({ error: "bad label" });
+  const st = getProfileState(req.profileId);
+  const cur = st.matchFollows || [];
+  if (!cur.some((f) => f.id === follow.id)) {
+    if (cur.length >= matchLib.MAX_FOLLOWS) return res.status(429).json({ error: "too many follows" });
+    st.matchFollows = [...cur, follow];
+    scheduleUserStateSave();
+  }
+  res.json(matchPayload(req.profileId));
+});
+app.delete("/api/match-alerts/follows/:id", (req, res) => {
+  if (!req.profileId) return res.status(400).json({ error: "no profile" });
+  const st = getProfileState(req.profileId);
+  st.matchFollows = (st.matchFollows || []).filter((f) => f.id !== req.params.id);
+  scheduleUserStateSave();
+  res.json(matchPayload(req.profileId));
+});
+let matchTicking = false;
+async function matchAlertsTick() {
+  if (matchTicking) return;
+  matchTicking = true;
+  try {
+    const now = Date.now();
+    for (const p of ownerAccountProfiles()) {
+      const follows = getProfileState(p.id).matchFollows || [];
+      if (!follows.length) continue;
+      const service = haNotifyServiceFor({ owner: true, profileId: p.id }, p);
+      if (!service) continue;
+      const { guide, events } = matchEventsFor(follows, now);
+      for (const ev of events) {
+        if (!matchLib.inAlertWindow(ev, now) || matchLib.alreadySent(matchStore.sent, service, ev)) continue;
+        const ch = matchChannelFor(guide, ev, p.id, liveGateFor(p.id));
+        if (!ch) continue;
+        // Recorded (and on disk) before sending: a restart can't push it twice.
+        const rec = { service, key: ev.key, name: ev.name, start: ev.start, at: now };
+        matchStore.sent = [...matchLib.pruneSent(matchStore.sent, now), rec];
+        saveMatchStore();
+        const clock = new Date(ev.start).toLocaleTimeString("en-US", { timeZone: DISK_DOWNLOAD_WINDOW_TZ, hour: "numeric", minute: "2-digit" });
+        const when = ev.start > now ? `starts at ${clock}` : `started at ${clock}`;
+        const link = titleLink(LINK_BASE_URL, "live", ch.stream.id);
+        let pushed = false;
+        try {
+          pushed = await sendHaNotify(service, "Khouch match alert", `${p.nick ? `${p.nick}: ` : ""}${ev.name} ${when} on ${liveChannelLabel(ch.stream.name)}.`,
+            `khouch-match-${matchLib.followId(ev.key)}`, "khouch-matches", link);
+        } catch (e) { console.warn(`[match-alerts] HA notify failed: ${e.message}`); }
+        if (!pushed) { matchStore.sent = matchStore.sent.filter((x) => x !== rec); saveMatchStore(); } // retried while in the window
+        console.log(`[match-alerts] profile=${p.id} "${ev.key}" live:${ch.stream.id} push=${pushed ? service : "failed"}`);
+      }
+    }
+  } finally { matchTicking = false; }
+}
+const MATCH_TICK_MS = Math.max(1000, parseInt(process.env.MATCH_TICK_MS || "60000", 10) || 60000);
+setInterval(() => { matchAlertsTick().catch((e) => console.warn(`[match-alerts] ${e.message}`)); }, MATCH_TICK_MS).unref?.();
+
+// ── Movie night picker (docs/MOVIE_NIGHT.md) ────────────────────────────────
+// Three films for whoever is watching. Strictest kid certs of everyone picked
+// AND of the profile asking; nothing any of them has seen. No AI call: it reads
+// the stored For You picks and the same history signals.
+const MOVIE_NIGHT_LANGS = { en: "English", hi: "Hindi", pa: "Punjabi", ta: "Tamil", te: "Telugu", ml: "Malayalam" };
+const MOVIE_NIGHT_RUNTIMES = [90, 120, 150];
+const householdProfiles = (req) => profiles.profiles.filter((p) => p.ownerUserId === req.user?.id);
+app.get("/api/movie-night/options", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const own = householdProfiles(req);
+  const keys = new Set();
+  for (const p of own) {
+    const f = getProfileState(p.id).filter;
+    for (const k of [...(f?.groups?.movie || []), ...(f?.groups?.live || [])]) if (LANG_TAG_TO_ISO[k]) keys.add(LANG_TAG_TO_ISO[k]);
+  }
+  const codes = Object.keys(MOVIE_NIGHT_LANGS).filter((c) => keys.has(c));
+  res.json({
+    profiles: own.map((p) => ({ id: p.id, nick: p.nick, avatar: normalizeAvatar(p.avatar), kid: !!p.kidsBirthYear })),
+    active: req.profileId || null,
+    languages: (codes.length ? codes : ["en", "hi", "pa"]).map((code) => ({ code, label: MOVIE_NIGHT_LANGS[code] })),
+    runtimes: MOVIE_NIGHT_RUNTIMES,
+  });
+});
+function movieNightViewer(ix, actx, p) {
+  const st = getProfileState(p.id);
+  const likes = [], seen = new Set();
+  const add = (raw, weight, watched) => {
+    const s = ix.byId.get(parseInt(raw, 10));
+    if (!s) return;
+    const t = vodMeta(actx, "movie", s);
+    if (watched) { seen.add(`id:${s.isAlt ? s.canonicalId : s.id}`); if (t?.tmdb_id) seen.add(`tmdb:${t.tmdb_id}`); }
+    if (weight && t) likes.push({ genres: t.genres || [], lang: t.original_language || null, weight });
+  };
+  for (const id of st.favorites?.movie || []) add(id, 2, false);
+  for (const id of st.feedback?.up?.movie || []) add(id, 2, false);
+  for (const id of st.feedback?.down?.movie || []) add(id, -2, true);
+  for (const id of st.myList?.movie || []) add(id, 1, false);
+  for (const id of st.recents?.movie || []) add(id, 1, true);
+  for (const k of Object.keys(st.progress || {})) if (k.startsWith("movie:")) add(k.slice(6), 1, true);
+  for (const w of st.watched || []) if (String(w).startsWith("movie:")) add(String(w).slice(6), 1, true);
+  return { taste: movieNightLib.tasteOf(likes), picks: new Set((tasteProfiles[p.id]?.picks?.movie || []).map(String)), seen };
+}
+app.post("/api/movie-night", express.json({ limit: "32kb" }), (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const b = req.body || {};
+  const own = householdProfiles(req);
+  const wanted = new Set(Array.isArray(b.profile_ids) ? b.profile_ids.map(String) : []);
+  const chosen = own.filter((p) => wanted.has(p.id));
+  if (!chosen.length) return res.status(400).json({ error: "pick who is watching" });
+  const ix = indexes.movie;
+  if (!ix?.ready) return res.status(503).json({ error: "index not ready" });
+  const actx = currentAccount();
+  const maxRuntime = Number(b.max_runtime) > 0 ? Number(b.max_runtime) : null;
+  const language = MOVIE_NIGHT_LANGS[b.language] ? b.language : null;
+  const gated = [...new Set([...chosen, findProfile(req.profileId)].filter(Boolean))];
+  const blockers = gated.map((p) => makeKidsBlocker(p));
+  const viewers = chosen.map((p) => movieNightViewer(ix, actx, p));
+  const seen = new Set(viewers.flatMap((v) => [...v.seen]));
+  const gates = chosen.map((p) => vodGateFor(getProfileState(p.id), "movie"));
+  const kidGates = gated.filter((p) => p.kidsBirthYear).map((p) => vodGateFor(getProfileState(p.id), "movie"));
+  const strict = [], loose = [];
+  const seenTmdb = new Set();
+  for (const s of ix.byId.values()) {
+    if (s.isAlt) continue;
+    const t = vodMeta(actx, "movie", s);
+    if (!t || t.source === "no-match" || !t.tmdb_id || seenTmdb.has(t.tmdb_id)) continue;
+    if (seen.has(`id:${s.id}`) || seen.has(`tmdb:${t.tmdb_id}`)) continue;
+    if (blockers.some((blocked) => blocked({ us_cert: vodCert(actx, "movie", s) }))) continue;
+    if (maxRuntime && !(t.runtime > 0 && t.runtime <= maxRuntime)) continue;
+    if (t.runtime > 0 && t.runtime < 60) continue;
+    if (language && t.original_language !== language) continue;
+    if (gates[0].isLowQuality(s)) continue;
+    const passing = gates.filter((g) => g.passes(s)).length;
+    if (!passing && !language) continue;
+    // A kid in the room keeps to the categories and languages they browse.
+    if (kidGates.some((g) => !g.passes(s))) continue;
+    seenTmdb.add(t.tmdb_id);
+    const c = { id: s.id, genres: t.genres || [], lang: t.original_language || null, rating: t.rating, votes: t.vote_count, s, t };
+    loose.push(c);
+    if (language || passing === gates.length) strict.push(c);
+  }
+  // Everyone's language picks when that leaves enough, else anyone's.
+  let candidates = strict.length >= 12 ? strict : loose;
+  // A quality floor while there is room for one.
+  const good = candidates.filter((c) => (c.rating || 0) >= 6 && (c.votes || 0) >= 50);
+  if (good.length >= 12) candidates = good;
+  const exclude = new Set((Array.isArray(b.exclude) ? b.exclude : []).slice(-600).map(String));
+  const { picks, wrapped } = movieNightLib.pickThree({ candidates, viewers, exclude });
+  res.json({
+    wrapped,
+    picks: picks.map((c) => ({
+      ...vodTile(actx, "movie", c.s),
+      runtime: c.t.runtime || null,
+      rating: c.t.rating || null,
+      genres: (c.t.genres || []).slice(0, 3),
+      plot: c.t.plot ? String(c.t.plot).slice(0, 300) : null,
+      backdrop: c.t.backdrop_path ? `${TMDB_IMG_BASE}/w780${c.t.backdrop_path}` : null,
+    })),
+  });
 });
 
 // The xtream cache (series infos included) was dropped: re-read followed
@@ -11598,6 +11919,26 @@ app.get("/api/:mode(live|movie|series|disk)/item/:id", (req, res) => {
 
 // What a title link points at, for the active profile. Unknown ids and
 // titles a kid profile may not see are the same 404.
+// A live link (match alerts) opens the channel's page; playing is a tap there.
+// Kid profiles only reach channels in the categories they browse.
+app.get("/api/open/live/:id(\\d{1,12})", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const ix = indexes.live;
+  if (!ix?.ready) return res.status(503).json({ error: "index not ready" });
+  const item = ix.byId.get(Number(req.params.id));
+  if (!item || (isKidProfile(req.profileId) && !kidLiveOk(liveGateFor(req.profileId), item))) {
+    return res.status(404).json({ error: "not found" });
+  }
+  const now = Date.now();
+  const progs = (item.epg_channel_id && getEpgIndexFor(currentAccount()).byChannel.get(item.epg_channel_id)) || [];
+  const view = (p) => (p ? { title: matchLib.displayName(p.title), start_ts: Math.floor(p.start / 1000), stop_ts: Math.floor(p.stop / 1000) } : null);
+  res.json({
+    type: "live", id: item.id, name: liveChannelLabel(item.name), icon: item.icon || null,
+    now: view(progs.find((p) => p.start <= now && p.stop > now)),
+    next: view(progs.find((p) => p.start > now)),
+  });
+});
+
 app.get("/api/open/:type(movie|series|disk)/:id(\\d{1,17})", (req, res) => {
   const { type, id } = req.params;
   const ix = indexes[type];

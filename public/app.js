@@ -1348,6 +1348,7 @@ function renderHome() {
     el.rails.hidden = true;
     el.guide.hidden = false;
     renderGuide();
+    renderMatchStrip();
   } else {
     el.guide.hidden = true;
     el.rails.hidden = false;
@@ -1924,6 +1925,8 @@ function renderRails() {
         blurb: r.blurb || null,
         snoozable: r.snoozable,
         hideable: r.title === "Continue Watching",
+        // Chip filters can thin the list; the numbers stay the server's.
+        numbered: !!r.numbered,
       }));
       railsShown++;
     }
@@ -2175,10 +2178,18 @@ function renderBrowseChipStrip(mode) {
     };
     bar.appendChild(b);
   }
+  if (mode === "movie" && state.view !== "collection") {
+    const night = document.createElement("button");
+    night.type = "button";
+    night.className = "guide-quick-chip movie-night-btn";
+    night.textContent = "Movie night";
+    night.onclick = () => openMovieNight();
+    bar.appendChild(night);
+  }
   return bar;
 }
 
-function renderRail({ title, items, navId, total, hideable, onSeeAll, blurb, snoozable }) {
+function renderRail({ title, items, navId, total, hideable, onSeeAll, blurb, snoozable, numbered }) {
   const sec = document.createElement("section");
   sec.className = "rail";
   if (navId) sec.dataset.rail = String(navId);
@@ -2195,7 +2206,7 @@ function renderRail({ title, items, navId, total, hideable, onSeeAll, blurb, sno
   // the user knows to click See all when only 12 fit.
   const shown = items?.length || 0;
   const fullTotal = Number.isFinite(total) && total > 0 ? total : shown;
-  if (fullTotal > 0) {
+  if (fullTotal > 0 && !numbered) {
     const count = document.createElement("span");
     count.className = "rail-count";
     count.textContent = fullTotal === shown
@@ -2206,7 +2217,7 @@ function renderRail({ title, items, navId, total, hideable, onSeeAll, blurb, sno
       : `${fullTotal} items — showing first ${shown}`;
     header.appendChild(count);
   }
-  if (onSeeAll || navId) {
+  if (!numbered && (onSeeAll || navId)) {
     const more = document.createElement("button");
     more.type = "button";
     more.className = "rail-more";
@@ -2221,7 +2232,18 @@ function renderRail({ title, items, navId, total, hideable, onSeeAll, blurb, sno
   // why a title is on their home — useful when a kids profile sees
   // something it shouldn't, or when filter chips are unexpectedly
   // including / excluding things.
-  for (const s of items) track.appendChild(channelCard(s, { reason: title, hideable, snoozable }));
+  if (numbered) track.classList.add("numbered");
+  for (const s of items) {
+    const card = channelCard(s, { reason: numbered ? null : title, hideable, snoozable });
+    if (!numbered || !s.rank) { track.appendChild(card); continue; }
+    const slot = document.createElement("div");
+    slot.className = "rank-slot";
+    const n = document.createElement("span");
+    n.className = "rank-num";
+    n.textContent = String(s.rank);
+    slot.append(n, card);
+    track.appendChild(slot);
+  }
 
   sec.append(header, track);
   return sec;
@@ -8959,6 +8981,7 @@ for (const item of el.settingsMenu.querySelectorAll(".settings-item")) {
     if (action === "filter") openFilterModal();
     else if (action === "refine") openRefineModal();
     else if (action === "notify-list") openNotifyList();
+    else if (action === "match-alerts") openMatchAlerts();
     else if (action === "refresh") el.refresh.click();
     else if (action === "logout") logout();
     else if (action === "panel-config") openPanelConfigModal();
@@ -9422,6 +9445,15 @@ if (location.hash.startsWith("#/")) {
 // Title link (/open/<movie|series|disk>/<id>, docs/OPEN_LINKS.md): open that
 // title page over Home. The server gates it by profile; never plays.
 async function openFromLink() {
+  const live = location.pathname.match(/^\/open\/live\/(\d{1,12})\/?$/);
+  if (live) {
+    const found = await openLiveById(live[1]);
+    if (found === false) { showBannerError(escapeHtml("Couldn't open that link. Reload to try again.")); return; }
+    history.replaceState(null, "", "/live");
+    setMode("live", { skipUrl: true });
+    if (found === null) showBannerError(escapeHtml("That channel isn't available in Khouch on this profile."));
+    return;
+  }
   const m = location.pathname.match(/^\/open\/(movie|series|disk)\/(\d{1,17})\/?$/);
   const gone = "That title isn't available in Khouch on this profile.";
   let item = null, failed = gone;

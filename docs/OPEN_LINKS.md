@@ -1,6 +1,6 @@
 # Title links
 
-`<origin>/open/<movie|series|disk>/<id>` opens a title page. Never plays.
+`<origin>/open/<movie|series|disk|live>/<id>` opens a title or channel page. Never plays by itself (live: see MATCH_ALERTS.md).
 
 | Piece | Behaviour |
 |---|---|

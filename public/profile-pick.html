@@ -734,7 +734,7 @@ async function pickProfile(id, pin) {
     const from = q.get("from");
     // A title link that stopped here for the profile pick (same-origin /open/ only).
     const next = q.get("next");
-    location.href = next && /^\/open\/(movie|series|disk)\/\d{1,17}\/?$/.test(next) ? next
+    location.href = next && /^\/open\/(movie|series|disk|live)\/\d{1,17}\/?$/.test(next) ? next
       : (from && ["live","movie","series"].includes(from)) ? `/${from}/` : "/";
   } else if (r.status === 403 && !pin) {
     const p = allProfiles.find((x) => x.id === id);
