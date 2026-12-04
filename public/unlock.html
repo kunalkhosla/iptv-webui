@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="referrer" content="no-referrer" />
+<title>Unlock · Khouch Potato</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="stylesheet" href="/fonts.css" />
+<style>
+  html, body { margin: 0; min-height: 100%; background: #0d1124; color: #ebe7df; font: 15px/1.5 "Manrope", system-ui, sans-serif; }
+  main { max-width: 360px; margin: 0 auto; padding: 40px 16px; text-align: center; }
+  h1 { font: 400 34px/1.1 "Bebas Neue", Impact, sans-serif; letter-spacing: 0.04em; margin: 0 0 8px; }
+  #code { font: 400 56px/1.2 "Bebas Neue", Impact, sans-serif; letter-spacing: 0.2em; color: #f08245; margin: 16px 0; }
+  input, button { font: inherit; width: 100%; box-sizing: border-box; padding: 12px; margin-top: 12px; border-radius: 8px; border: 1px solid #262c4d; }
+  input { background: #161b34; color: inherit; text-align: center; font-size: 22px; letter-spacing: 0.4em; }
+  button { background: #f08245; border-color: #f08245; color: #1a0e05; font-weight: 700; cursor: pointer; }
+  #msg { min-height: 24px; color: #f08245; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Unlock</h1>
+  <form id="form" hidden autocomplete="off">
+    <div id="who"></div>
+    <div id="code"></div>
+    <div>Approve only if the TV in front of you shows this code.</div>
+    <input id="pin" type="password" inputmode="numeric" maxlength="4" autocomplete="off" aria-label="Adult PIN" />
+    <button type="submit">Codes match, unlock</button>
+  </form>
+  <p id="msg" role="alert"></p>
+</main>
+<script>
+const id = location.pathname.split("/").pop();
+const $ = (i) => document.getElementById(i);
+const gone = "This unlock code has expired or was already used.";
+async function load() {
+  const r = await fetch(`/api/unlock/pending?id=${encodeURIComponent(id)}`, { headers: { Accept: "application/json" } });
+  if (r.status === 401) { location.href = `/login?next=${encodeURIComponent(location.pathname)}`; return; }
+  const q = r.ok ? (await r.json()).requests[0] : null;
+  if (!q) { $("msg").textContent = gone; return; }
+  $("title").textContent = `Unlock ${q.name}?`;
+  $("who").textContent = `Profile: ${q.profileNick}`;
+  $("code").textContent = q.code;
+  $("form").hidden = false;
+}
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+  const pin = $("pin").value;
+  $("pin").value = "";
+  $("msg").textContent = "";
+  const r = await fetch("/api/unlock/approve", {
+    method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ requestId: id, pin }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (r.ok) { $("form").hidden = true; $("msg").textContent = "Unlocked."; return; }
+  if (r.status === 410) { $("form").hidden = true; $("msg").textContent = gone; return; }
+  $("msg").textContent = d.error === "wrong_pin" ? "Wrong PIN"
+    : d.error === "pin_wait" ? `Too many tries. Wait ${d.retryAfter} seconds.` : "Something went wrong";
+};
+load().catch(() => { $("msg").textContent = "Couldn't reach Khouch."; });
+</script>
+</body>
+</html>
