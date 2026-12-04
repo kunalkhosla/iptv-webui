@@ -525,6 +525,7 @@ function applyDiskConfig(disk) {
 async function bootstrap() {
   try {
     const r = await fetch("/api/bootstrap");
+    if (r.status === 401) await goToPickerIfLocked();
     if (r.status >= 500) throw new Error(`Provider server error (HTTP ${r.status}). The IPTV panel may be down or unreachable.`);
     if (!r.ok) throw new Error(`Bootstrap ${r.status}`);
     const d = await r.json();
@@ -4844,8 +4845,12 @@ async function resolveStreamUrl(mode, id, ext, anchorSecs, diskSel) {
   if (anchorSecs && anchorSecs > 0) params.push(`t=${Math.floor(anchorSecs)}`);
   if (diskSel && Number.isFinite(diskSel.audio)) params.push(`audio=${diskSel.audio}`);
   if (diskSel && Number.isFinite(diskSel.sub)) params.push(`sub=${diskSel.sub}`);
+  // An episode names its series (audio language; the server's kid-profile check).
+  const seriesId = mode === "series" && String(state.playing?.item?.id) === String(id) ? state.playing.item._series?.id : null;
+  if (seriesId) params.push(`series=${encodeURIComponent(seriesId)}`);
   const qs = params.length ? `?${params.join("&")}` : "";
   const r = await fetch(`/api/stream/${mode}/${id}.${ext}${qs}`);
+  if (r.status === 401) await goToPickerIfLocked();
   if (!r.ok) {
     const err = new Error(`HTTP ${r.status}`);
     // 503 {error:"channel_unavailable", message} = dead/empty live channel.
@@ -8800,8 +8805,13 @@ async function openProfilePopup() {
     b.innerHTML =
       `<span class="profile-popup-avatar">${portraitSvg}</span>` +
       `<span class="nick">${escapeHtml(p.nick || "")}</span>` +
-      (Number.isFinite(p.kidsBirthYear) ? `<span class="kid">Kid</span>` : "");
-    b.onclick = () => switchProfileFromPopup(p.id);
+      (Number.isFinite(p.kidsBirthYear) ? `<span class="kid">Kid</span>` : "") +
+      (p.locked ? `<span class="kid">PIN</span>` : "");
+    // A locked profile is opened from the picker, which asks for the PIN.
+    b.onclick = () => {
+      if (p.locked && p.id !== activeId) location.href = `/profile/pick?select=${encodeURIComponent(p.id)}&from=${state.mode || "live"}`;
+      else switchProfileFromPopup(p.id);
+    };
     el.profilePopup.appendChild(b);
   }
   el.profilePopup.hidden = false;
@@ -8815,6 +8825,27 @@ async function openProfilePopup() {
   }, 0);
 }
 function closeProfilePopup() { if (el.profilePopup) el.profilePopup.hidden = true; }
+// Parental PIN (docs/PROFILE_PIN.md). While something plays, tell the server
+// once a minute so the unlock doesn't lapse; when nothing plays and it has
+// lapsed (30 min), go back to the profile picker. Never interrupts playback.
+function somethingPlaying() {
+  if (!state.playing) return false;
+  if (state.castSession) return true;
+  return !el.player.hidden && !el.video.paused && !el.video.ended;
+}
+async function goToPickerIfLocked() {
+  try {
+    const r = await fetch("/api/profile/status", { headers: { Accept: "application/json" } });
+    if (r.ok && (await r.json()).locked) location.href = "/profile/pick";
+  } catch {}
+}
+function profileLockTick() {
+  if (somethingPlaying()) fetch("/api/profile/keepalive", { method: "POST" }).catch(() => {});
+  else goToPickerIfLocked();
+}
+setInterval(profileLockTick, 60_000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) profileLockTick(); });
+
 async function switchProfileFromPopup(id) {
   if (id === state.activeProfile?.id) { closeProfilePopup(); return; }
   try {
@@ -8892,6 +8923,7 @@ for (const item of el.settingsMenu.querySelectorAll(".settings-item")) {
     else if (action === "panel-config") openPanelConfigModal();
     else if (action === "toggle-remote") toggleRemoteEnabled();
     else if (action === "switch-profile") { location.href = `/profile/pick?from=${state.mode || "live"}`; }
+    else if (action === "set-pin") { location.href = `/profile/pick?setpin=${encodeURIComponent(state.activeProfile?.id || "")}&from=${state.mode || "live"}`; }
     else if (action === "invite-friend") inviteFriend();
     else if (action === "disk-config") configureDiskFolder();
     else if (action === "disk-rescan") rescanDiskLibrary();
