@@ -3255,7 +3255,8 @@ function setQuality(q) {
   // If a movie/series/live stream is currently playing, restart it
   // with the new quality. Cast sessions use the panel-direct URL on
   // VOD and the transcoded one on live; either way, restart.
-  if (state.playing) {
+  // (Behind live there is one quality; the choice applies from the next play.)
+  if (state.playing && !state.playing.catchup) {
     const p = state.playing;
     play(p.mode, p.item, p.label, p.ext, false);
   }
@@ -5615,13 +5616,14 @@ async function play(mode, item, label, forceExt, useTranscode, diskSel, audioTra
       // resume position the very first tick after they reopened
       // the title.
       const seek = () => {
+        if (state.playing !== myPlaying) return;
         const dur = el.video.duration;
         const pos = saved.p;
         const ok = !Number.isFinite(dur) || dur <= 0 || (pos < dur - 30 && pos < dur * 0.95);
         if (ok) {
           try { el.video.currentTime = pos; } catch {}
           toast(`Resumed at ${formatPos(pos)}`, 2500);
-          el.video.addEventListener("seeked", () => attachProgressTracking(key), { once: true });
+          el.video.addEventListener("seeked", () => { if (state.playing === myPlaying) attachProgressTracking(key); }, { once: true });
         } else {
           attachProgressTracking(key);
         }
@@ -7310,6 +7312,18 @@ function initCast() {
   window["__onGCastApiAvailable"] = (isAvailable) => {
     if (!isAvailable) return;
     const ctx = cast.framework.CastContext.getInstance();
+    ctx.addEventListener(cast.framework.CastContextEventType.SESSION_STATE_CHANGED, () => setTimeout(() => {
+      const p = state.playing;
+      // The receiver plays the channel live; drop the local rewind state.
+      if (p && p.catchup && state.castSession) {
+        delete p.catchup;
+        p.transcode = false;
+        p.label = p.item.name;
+        el.playerTitle.textContent = p.label;
+      }
+      applyPlaybackSpeed();
+      refreshDvr();
+    }, 0));
     ctx.setOptions({
       receiverApplicationId: chrome.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
       autoJoinPolicy: chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED,
@@ -9543,7 +9557,9 @@ function dvrSeek(target) {
   const p = state.playing;
   if (!p || p.mode !== "live" || !archiveSecs(p.item)) return;
   const now = Date.now() / 1000;
-  if (target > now - 20) { if (p.catchup) goLive(); return; }
+  const back = target < dvrPosition();
+  // Forward (or from behind) to within 20 s of now is simply live.
+  if (target > now - 20 && (p.catchup || !back)) { if (p.catchup) goLive(); return; }
   const sk = el.video.seekable;
   const end = sk && sk.length ? sk.end(sk.length - 1) : 0;
   if (p.catchup && p.catchup.ready) {
@@ -9553,7 +9569,8 @@ function dvrSeek(target) {
     const off = el.video.currentTime - (dvrPosition() - target);
     if (off >= sk.start(0) + 2 && off < el.video.currentTime) { el.video.currentTime = off; return; }
   }
-  playCatchup(p.item, target);
+  // A short step back the live buffer can't serve: the nearest the archive has.
+  playCatchup(p.item, p.catchup ? target : Math.min(target, now - 30));
 }
 async function playCatchup(item, startSecs, title) {
   if (state.castSession) { play("live", item); return; }
@@ -9575,6 +9592,14 @@ async function playCatchup(item, startSecs, title) {
   if (r.live) { play("live", item); return; }
   // Everything the old pipeline holds goes before the new one starts: the
   // provider allows one connection.
+  sendProgress();
+  closeCcMenu();
+  closeAudioMenu();
+  closeDiskTracksMenu();
+  clearDiskTextTracks();
+  el.playerTracks.hidden = true;
+  clearRescueUndo();
+  if (_stillResolve) _stillResolve(false);
   clearStallWatch();
   clearProgressTracking();
   clearPlaybackExtras(prev);
@@ -9602,6 +9627,8 @@ async function playCatchup(item, startSecs, title) {
   showControls();
   refreshLiveRemoteVisibility();
   refreshPlayerFavorite();
+  refreshAudioButton();
+  refreshNextEpisode();
   applyPlaybackSpeed();
   refreshDvr();
   updateUrl();
@@ -9613,7 +9640,13 @@ async function playCatchup(item, startSecs, title) {
   };
   if (!(window.Hls && Hls.isSupported())) {
     el.video.src = r.url;
-    el.video.addEventListener("error", () => fail("Not available to replay — back to live."), { once: true });
+    el.video.addEventListener("error", async () => {
+      // The video element hides the status: ask whether we were displaced.
+      const status = await fetch(r.url).then((x) => x.status, () => 0);
+      if (state.playing !== p) return;
+      if (status === 410) { toast("Another device started watching — your stream stopped.", 5000); closePlayer(); return; }
+      fail("Not available to replay — back to live.");
+    }, { once: true });
     el.video.addEventListener("loadedmetadata", () => { if (state.playing === p) { el.video.currentTime = 0; p.catchup.ready = true; } }, { once: true });
     el.video.play().catch(() => {});
     return;
