@@ -1982,8 +1982,10 @@ function baseDedupKeyOf(s) {
 // Home / search tile dedup: same-named different titles must not fold.
 function dedupKeyOf(s) {
   const k = baseDedupKeyOf(s);
-  const label = k && ownerLabelFor(s);
-  return label ? `${k}|${label}` : k;
+  // By identity (TMDB id, else year), never by the label's spelling.
+  const row = k && ownerRowFor(s);
+  const id = row && (row.tmdbId || String(s.year || "").slice(0, 4));
+  return id ? `${k}|${id}` : k;
 }
 function dedupTitleKey(name) {
   const raw = String(name || "");
@@ -3655,6 +3657,7 @@ async function loadIndexFromDisk(mode, actx = currentAccount()) {
     const byId = new Map();
     for (const s of data.streams) {
       const cat = tagMap?.get(String(s.category_id)) || ["other"];
+      titleLabelsLib.restoreItem(s); // overrides are re-applied below
       s.tags = applyQualityDemotion(mode, s.id, streamTagsFor(s.name, cat));
       if (mode !== "live") {
         tmdbNameHints.set(`${mode}:${s.id}`, { name: s.name, year: s.year, tags: s.tags });
@@ -4116,7 +4119,11 @@ async function buildIndex(mode, actx = currentAccount(), { noYield = false } = {
       if (added === 0) {
         const prev = priorByCat.get(String(c.category_id));
         if (prev && prev.length) {
-          for (const s of prev) if (!nextById.has(s.id)) nextById.set(s.id, s);
+          for (const s of prev) {
+            if (nextById.has(s.id)) continue;
+            if (mode !== "live" && isOwnerAccount(actx)) applyTitleOverride(mode, s);
+            nextById.set(s.id, s);
+          }
           added = nextById.size - beforeSize;
           if (added) {
             console.warn(`  [${mode}] cat ${c.category_id} (${c.category_name}) ${failed ? "failed" : "empty"}; backfilled ${added} from last snapshot`);
@@ -10248,7 +10255,7 @@ const PERSON_FOLD_SCORE = 2.5;
 // without pulling the whole index. Works for live, movie, and series.
 app.get("/api/search/all", async (req, res, next) => {
   try {
-  const q = String(req.query.q || "").trim().toLowerCase();
+  const q = String(unlabelTitle(req.query.q || "")).trim().toLowerCase();
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 60);
   const groupTitles = req.query.group === "1"; // docs/VARIANTS.md
   if (!q) return res.json({ q, disk: [], movie: [], series: [], live: [], people: [], peopleFirst: false });
@@ -10861,7 +10868,7 @@ app.get("/api/search/people", (req, res) => {
 
 app.get("/api/search/:mode(live|movie|series|disk)", (req, res) => {
   const mode = req.params.mode;
-  const q = String(req.query.q || "").trim().toLowerCase();
+  const q = String(unlabelTitle(req.query.q || "")).trim().toLowerCase();
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 30, 1), 100);
   const ix = indexes[mode];
   if (!ix.ready || ix.byId.size === 0) return res.json({ q, results: [] });
@@ -12353,7 +12360,7 @@ app.get("/api/:mode(movie|series)/info/:id", async (req, res, next) => {
     const panelCert = v && v.info && typeof v.info.mpaa_rating === "string"
       ? v.info.mpaa_rating.trim().toUpperCase().replace(/\s+/g, "-")
       : "";
-    if (panelCert && mode === "movie") {
+    if (panelCert && mode === "movie" && !hasTmdbOverride(pinKey)) {
       const cacheKey = `${mode}:${req.params.id}`;
       const existing = tmdbCache[cacheKey];
       // Only fill the gap — never overwrite a TMDB-derived cert.
@@ -15346,14 +15353,14 @@ app.post("/api/disk-download", express.json(), (req, res) => {
   if (body.mode === "movie") {
     const id = parseInt(body.id, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ ok: false, error: "invalid movie id" });
-    ids.push(enqueueDiskDownload({ mode: "movie", id, title: String(body.title || `Movie ${id}`), year: body.year || null }));
+    ids.push(enqueueDiskDownload({ mode: "movie", id, title: String(unlabelTitle(body.title) || `Movie ${id}`), year: body.year || null }));
   } else if (body.mode === "series" && Array.isArray(body.episodes)) {
     for (const ep of body.episodes) {
       const id = parseInt(ep.id, 10);
       if (!Number.isFinite(id)) continue;
       ids.push(enqueueDiskDownload({
         mode: "series", id,
-        seriesTitle: String(ep.seriesTitle || "Series"),
+        seriesTitle: String(unlabelTitle(ep.seriesTitle) || "Series"),
         season: parseInt(ep.season, 10) || 0,
         episodeNum: parseInt(ep.episodeNum, 10) || 0,
         episodeTitle: ep.episodeTitle || null,
@@ -15460,11 +15467,17 @@ function overrideEntry(key) {
 // Pinned listings show the pinned title's name / art / plot, not the panel's.
 function applyTitleOverride(mode, item) {
   const key = `${mode}:${item.id}`;
+  titleLabelsLib.restoreItem(item);
+  dedupKeyCache.delete(item);
+  titleLabelsAt = 0;
   if (!hasTmdbOverride(key) && !titleNameOverrides[key]) return;
   const e = overrideEntry(key);
   titleLabelsLib.overrideItem(item, e, { name: titleNameOverrides[key], imageBase: TMDB_IMG_BASE });
-  if (e) item.us_cert = effCert(e) || null;
-  dedupKeyCache.delete(item);
+  // Pinned but not fetched yet: no cert (kids stay blocked), not the old one.
+  if (tmdbOverrides[key]) {
+    item.us_cert = e ? effCert(e) || null : null;
+    item.tmdb_id = e ? e.tmdb_id : null;
+  }
   titleLabelsAt = 0;
 }
 // After an index (re)load: apply what is cached, then fetch what is missing.
@@ -15492,7 +15505,7 @@ let titleLabelsIx = "";
 let titleLabelsBusy = false;
 const countryTried = new Set();
 function currentTitleLabels() {
-  const ready = ["movie", "series"].map((m) => `${_ownerIndexes[m].ready}:${_ownerIndexes[m].byId.size}`).join();
+  const ready = ["movie", "series"].map((m) => (_ownerIndexes[m].ready ? _ownerIndexes[m].byId.size : 0)).join();
   if (titleLabelsBusy || (ready === titleLabelsIx && Date.now() - titleLabelsAt < 60_000)) return titleLabels;
   titleLabelsBusy = true;
   try {
@@ -15523,6 +15536,7 @@ async function fillOriginCountries(list) {
     if (countryTried.has(key)) continue;
     countryTried.add(key);
     const d = await tmdb(`/tv/${tmdbId}`).catch(() => null);
+    if (!d) countryTried.delete(key); // retried at a later rebuild
     const raw = tmdbStore[key];
     if (d && raw && raw.tmdb_id === tmdbId) { raw.origin_country = d.origin_country?.[0] || null; filled++; }
     await new Promise((r) => setTimeout(r, 250));
@@ -15533,9 +15547,23 @@ function ownerLabelRow(mode, s) {
   return currentTitleLabels().get(String(s.id))?.find((r) => r.raw === s.name && (!mode || r.mode === mode)) || null;
 }
 // Label for an owner-index item (identity checked: member ids collide).
-function ownerLabelFor(s) {
+function ownerRowFor(s) {
   if (_ownerIndexes.movie.byId.get(s.id) !== s && _ownerIndexes.series.byId.get(s.id) !== s) return null;
-  return ownerLabelRow(null, s)?.label || null;
+  return ownerLabelRow(null, s);
+}
+function ownerLabelFor(s) { return ownerRowFor(s)?.label || null; }
+// A labelled title sent back by a client (search box, TARS, Save to Disk).
+function unlabelTitle(text) {
+  const v = String(text || "").trim();
+  if (!/\((?:[A-Z]{2}(?:, )?)?(?:(?:19|20)\d{2})?\)/i.test(v) || !isOwnerAccount(currentAccount())) return text;
+  const low = v.toLowerCase();
+  for (const rows of currentTitleLabels().values()) {
+    for (const r of rows) {
+      const label = r.label.toLowerCase();
+      if (r.label !== r.raw && (low === label || low.startsWith(`${label} `))) return r.raw + v.slice(r.label.length);
+    }
+  }
+  return text;
 }
 const titleLabelReplacer = titleLabelsLib.labelReplacer((id, text) =>
   currentTitleLabels().get(id)?.find((r) => r.raw === text)?.label);

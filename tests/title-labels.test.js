@@ -48,3 +48,12 @@ test("override file accepts ids and {tmdb_id, name}", () => {
   assert.deepStrictEqual(normalizeOverrides(raw), { "series:403": 2316, "series:2245": 90762, "movie:1": null });
   assert.deepStrictEqual(overrideNames(raw), { "series:2245": "The Office" });
 });
+
+test("an override can be cleared: the panel's own fields come back", () => {
+  const { restoreItem } = require("../lib/title-labels");
+  const item = { id: 1, name: "Panel", year: "2005", plot: "p", rating: "9", icon: "i" };
+  overrideItem(item, entry, { name: "Pinned", imageBase: "https://i" });
+  overrideItem(item, entry, { name: "Pinned", imageBase: "https://i" });
+  restoreItem(item);
+  assert.deepStrictEqual(item, { id: 1, name: "Panel", year: "2005", plot: "p", rating: "9", icon: "i", tmdb_id: 256480 });
+});
