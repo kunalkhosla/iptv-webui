@@ -6056,6 +6056,30 @@ function getRequestProfileId(req) {
   return id;
 }
 
+// Account password guessing is slowed per client address (docs/LOGIN_LIMIT.md).
+const clientIp = require("./lib/client-ip").createClientIp({
+  proxies: process.env.TRUSTED_PROXIES, tunnels: process.env.TRUSTED_TUNNELS,
+});
+const loginThrottle = require("./lib/login-throttle").createLoginThrottle({
+  log: (m) => console.warn(`[login] ${m}`),
+});
+// An unknown username costs the same scrypt as a known one.
+let decoyHash = null;
+// { ok, waitMs }. Every account password check goes through here.
+const tryPassword = (req, user, username, password) => loginThrottle.attempt({
+  ip: clientIp(req), username, password, passwordHash: user?.passwordHash,
+  verify: () => {
+    decoyHash ||= hashPassword(crypto.randomBytes(16).toString("hex"));
+    return verifyPassword(password, user ? user.passwordHash : decoyHash) && !!user;
+  },
+});
+function loginWaitMessage(res, waitMs) {
+  const retryAfter = Math.ceil(waitMs / 1000);
+  res.set("Retry-After", String(retryAfter));
+  const mins = Math.ceil(retryAfter / 60);
+  return `Too many wrong passwords. Try again in ${mins} minute${mins === 1 ? "" : "s"}.`;
+}
+
 // Verify a Basic Auth header against the accounts.json registry.
 // Returns the user record on success, null otherwise. Used by API
 // clients (curl, the Android cookie-bootstrap path) — browsers
@@ -6068,10 +6092,13 @@ function verifyBasicAuth(req) {
   catch { return null; }
   const idx = decoded.indexOf(":");
   if (idx < 0) return null;
-  const user = getUserByUsername(decoded.slice(0, idx));
-  if (!user) return null;
-  if (isAutomationPassword(decoded.slice(idx + 1))) { req.automation = true; return user; }
-  if (!verifyPassword(decoded.slice(idx + 1), user.passwordHash)) return null;
+  const username = decoded.slice(0, idx);
+  const password = decoded.slice(idx + 1);
+  const user = getUserByUsername(username);
+  // The automation password is long and random: never held back.
+  if (user && isAutomationPassword(password)) { req.automation = true; return user; }
+  const tried = tryPassword(req, user, username, password);
+  if (!tried.ok) { req.loginWaitMs = tried.waitMs; return null; }
   return user;
 }
 
@@ -6239,6 +6266,7 @@ app.use((req, res, next) => {
     }
   }
   if (!user) {
+    if (req.loginWaitMs) return res.status(429).json({ ok: false, error: loginWaitMessage(res, req.loginWaitMs) });
     const wantsHtml = (req.headers.accept || "").includes("text/html");
     if (wantsHtml) {
       const next2 = encodeURIComponent(req.originalUrl || "/");
@@ -6311,12 +6339,16 @@ app.use((req, res, next) => {
 app.post("/api/login", express.json(), express.urlencoded({ extended: false }), (req, res) => {
   const u = (req.body && (req.body.user || req.body.username)) || "";
   const p = (req.body && (req.body.pass || req.body.password)) || "";
+  // Another site's page must not be able to run up this address's wrong tries.
+  if (req.get("sec-fetch-site") === "cross-site") return res.status(403).json({ ok: false, error: "cross-site sign-in refused" });
+  if (typeof u !== "string" || typeof p !== "string") return res.status(400).json({ ok: false, error: "bad request" });
   const user = getUserByUsername(u);
   if (user && isAutomationPassword(p)) {
     res.setHeader("Set-Cookie", `${SESSION_COOKIE}=${encodeURIComponent(makeAutomationToken(user))}; ${cookieAttrs(req, SESSION_TTL_MS / 1000)}`);
     return res.json({ ok: true, next: "/" });
   }
-  if (user && verifyPassword(p, user.passwordHash)) {
+  const tried = tryPassword(req, user, u, p);
+  if (tried.ok) {
     user.lastLoginAt = Date.now();
     saveAccountsToDisk();
     setSessionCookie(req, res, user);
@@ -6329,7 +6361,13 @@ app.post("/api/login", express.json(), express.urlencoded({ extended: false }), 
     }
     return res.redirect(302, safeNext);
   }
-  if ((req.headers.accept || "").includes("application/json")) {
+  const json = (req.headers.accept || "").includes("application/json");
+  if (tried.waitMs) {
+    const error = loginWaitMessage(res, tried.waitMs);
+    if (json) return res.status(429).json({ ok: false, error });
+    return res.redirect(302, `/login?error=wait${req.body && req.body.next ? `&next=${encodeURIComponent(req.body.next)}` : ""}`);
+  }
+  if (json) {
     return res.status(401).json({ ok: false, error: "Wrong username or password" });
   }
   return res.redirect(302, `/login?error=1${req.body && req.body.next ? `&next=${encodeURIComponent(req.body.next)}` : ""}`);
@@ -6715,7 +6753,9 @@ app.put("/api/profiles/:id/pin", express.json({ limit: "1kb" }), (req, res) => {
   const wait = profileLock.waitMs(key);
   if (wait) return pinThrottled(res, wait);
   const password = req.body?.password;
-  if (typeof password !== "string" || !verifyPassword(password, req.user.passwordHash)) {
+  const tried = typeof password === "string" ? tryPassword(req, req.user, req.user.username, password) : { ok: false };
+  if (tried.waitMs) return pinThrottled(res, tried.waitMs);
+  if (!tried.ok) {
     const next = profileLock.fail(key);
     if (next) return pinThrottled(res, next);
     return res.status(403).json({ error: "wrong_password" });

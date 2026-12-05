@@ -250,7 +250,9 @@
   // Surface ?error=1 from a failed POST.
   if (params.get("error")) {
     const box = document.getElementById("error-box");
-    box.textContent = "Wrong username or password.";
+    box.textContent = params.get("error") === "wait"
+      ? "Too many wrong passwords. Wait a while and try again."
+      : "Wrong username or password.";
     box.hidden = false;
   }
   // Always surface the invite hint — owners share invite links via DM.

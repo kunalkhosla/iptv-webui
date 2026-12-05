@@ -161,6 +161,7 @@ build is slow on a large panel.
 | `LINK_BASE_URL`, `ANDROID_APP_LINKS` | Public origin for title and unlock links; Android App Links |
 | `MCP_TOKENS`, `MCP_PUBLIC_URL` | `user[/profileId]=token` list for `POST /mcp` (Bearer only; tokens of 24+ characters) |
 | `AUTOMATION_PASSWORD` | Limited login (24+ characters) for unattended players; skips the PIN |
+| `TRUSTED_PROXIES`, `TRUSTED_TUNNELS` | Your reverse proxy, and your cloudflared if you use one, so the login limit sees real client addresses. [LOGIN_LIMIT](docs/LOGIN_LIMIT.md) |
 | `DISK_MEDIA_DIR` | In-container path of the local library (mount read-write) |
 | `DISK_DOWNLOAD_*` | Save to Disk window and resume grace |
 | `EPG_SOURCES` | Extra XMLTV feeds; empty string disables them |
