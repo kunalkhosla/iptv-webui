@@ -232,7 +232,7 @@ test("empty dumps are not cached; waiters time out to null", async () => {
 test("a learned list feeds the pick: Dhurandhar-like dump with Hindi original -> 0:a:2", () => {
   const tracks = parseFfmpegInputStreams(MKV_STDERR);
   assert.equal(chooseAudioTrack(tracks, { originalLang: "hi" }).index, 2);
-  // Unknown original, Alex-style default prefs: still Hindi, not the Tamil default.
+  // Unknown original, Owner-style default prefs: still Hindi, not the Tamil default.
   assert.equal(chooseAudioTrack(tracks, {}).index, 2);
 });
 

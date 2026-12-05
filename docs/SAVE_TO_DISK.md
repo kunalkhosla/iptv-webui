@@ -26,7 +26,7 @@ time and only while nobody is watching:
   `DISK_DOWNLOAD_RESUME_GRACE_MS` (default 120000, min 15000). A viewer's slot is held
   while it is playing, buffering, or paused with keep-alive heartbeats
   (`docs/PAUSE_KEEPALIVE.md`), and freed by the idle reaper
-  (`LIVE_IDLE_GRACE_MS`, 180 s on homeserver), so in practice a job resumes about
+  (`LIVE_IDLE_GRACE_MS`, 180 s in this example), so in practice a job resumes about
   2-3 min after the last viewer stops.
 - **Restart-safe.** Jobs persist in `data/disk-download-jobs.json`; after a
   restart, queued/downloading/paused jobs come back as queued and resume via

@@ -6360,7 +6360,7 @@ app.get("/profile/pick", (_req, res) => {
 
 // List profiles owned by the active user. Multi-tenant: each user
 // (owner or member) only sees their own profile list — a friend's
-// /profile/pick can't reveal Alex's profiles. `avatar` is the chosen
+// /profile/pick can't reveal the owner's profiles. `avatar` is the chosen
 // portrait id (e.g. "magician"). The client maps it to an SVG via
 // public/theatre-portraits.js and falls back to a hash-pick when the
 // field is null — see TheatrePortraits.resolve().
@@ -7054,7 +7054,7 @@ app.get("/api/bootstrap", async (req, res, next) => {
     // Bootstrap returns ONLY the active profile's state. Profile list
     // is fetched separately via /api/profiles when the picker / settings
     // page needs it. Restrict the fallback to profiles owned by the
-    // current user so a friend never lands on Alex's profile.
+    // current user so a friend never lands on the owner's profile.
     const userOwnedProfiles = profiles.profiles.filter(p => p.ownerUserId === req.user?.id);
     const activeProfile = findProfile(req.profileId) || userOwnedProfiles[0] || profiles.profiles[0];
     res.json({
@@ -9353,7 +9353,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   // built rails, collect their tags, then intersect with the master
   // chip catalog (filterConfig groups + synthetic 4k/movies) so the
   // client only renders chips that can actually narrow the result
-  // set. Without this, Sam's Series tab would surface chips like
+  // set. Without this, a kid's Series tab would surface chips like
   // "Tamil" even though his rails have no Tamil items.
   const tagsPresent = new Set();
   for (const r of rails) {
@@ -10443,7 +10443,7 @@ app.get("/api/search/all", async (req, res, next) => {
       if (isKidBlocked(s)) return false;
       const suffix = suffixOf(s.name);
       // Hard-drop a dub variant explicitly labeled in a language the
-      // profile didn't onboard (Alex, 2026-08-09: wants Hindi AND
+      // profile didn't onboard (2026-08-09: wants Hindi AND
       // English/bare shown for a title, since both are onboarded, but
       // never Tamil/Telugu/etc since those aren't). Distinct from the
       // dedup below — this is exclusion, not a same-title tiebreak.
@@ -11122,7 +11122,7 @@ function flushRemindersSync() {
   } catch (e) { console.warn(`flush reminders failed: ${e.message}`); }
 }
 // HA push, owner household only (see remindersLib.haServiceFor):
-// HA_NOTIFY_PROFILES="Alex=mobile_app_x,Bob=mobile_app_y" maps one of the
+// HA_NOTIFY_PROFILES="Alex=mobile_app_x,Sam=mobile_app_y" maps one of the
 // owner user's profiles (nick or id, case-insensitive) to a notify service,
 // else HA_NOTIFY_SERVICE. Other users' and deleted profiles get the in-app
 // banner only. No HA_URL / HA_TOKEN: in-app banners only.
