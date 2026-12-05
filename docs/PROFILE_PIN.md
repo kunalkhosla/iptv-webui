@@ -63,6 +63,33 @@ login approves it; only the TV that asked gets the unlock.
 - Any fingerprint registered on that phone can use the key, a child's included.
 - `/open/unlock/<id>` is the web fallback (`public/unlock.html`, PIN only).
 
+## Open a profile with a fingerprint (phone app)
+
+After a correct PIN on the phone's profile picker the app offers "Unlock with
+fingerprint" (also in Settings). From then on picking that locked profile shows
+the system fingerprint prompt; the PIN pad is always the fallback.
+
+| Call | Notes |
+|---|---|
+| `POST /api/profile/fingerprint {profileId, pin, publicKey, name}` | Registers the key (EC P-256, SPKI base64). Same PIN check and back-off as the pad. `{keyId}` |
+| `POST /api/profile/fingerprint/challenge {profileId, keyId}` | `{challenge, expiresIn: 60}`. 403 `unknown_key`; 429 `pin_wait` (30 per login per 10 min, or after wrong signatures) |
+| `POST /api/profile/fingerprint/unlock {profileId, keyId, challenge, signature}` | Does what `select` with the PIN does (unlock + profile cookies). 410 `gone`, 403 `unknown_key` / `bad_signature` |
+
+- Signed text: `khouch-profile-v1\n<challenge>\n<profileId>\n<keyId>` (SHA256withECDSA).
+- A challenge works once, for the login, session cookie, key and profile it was
+  made for. Basic Auth and automation logins are refused (403 `session_required`).
+- Wrong signatures use the PIN's doubling wait, counted separately.
+- The key opens that one profile only and cannot approve a TV (and a TV
+  approval key cannot open a profile): they are separate keys and toggles.
+- Revoked by setting, changing or removing the profile's PIN or the PIN that
+  authorised the key; turned off in the app's Settings or on sign-out
+  (`DELETE /api/unlock/devices/:keyId`); the Keystore half dies when a
+  fingerprint is added to the phone. An unlock already issued runs its normal
+  course.
+- Any fingerprint registered on that phone can use the key, a child's included.
+- Like the TV approval key, the server cannot attest that a registered public
+  key is hardware-backed or biometric-gated; registering takes the PIN.
+
 ## Unattended players
 
 `AUTOMATION_PASSWORD` (env, 24+ chars) is accepted instead of the account

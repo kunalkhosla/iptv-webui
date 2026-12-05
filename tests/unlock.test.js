@@ -76,3 +76,57 @@ test("a fingerprint key approves only what it signed, and dies with its PIN", ()
   keys.removeForOwner("p1");
   assert.equal(keys.get("u1", id), null);
 });
+
+const pair = () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  return { pub: publicKey.export({ format: "der", type: "spki" }).toString("base64"), sign: (m) => crypto.sign("sha256", Buffer.from(m), privateKey).toString("base64") };
+};
+
+test("profile challenges: one use, bound to login, session, key and profile, expiring, capped", () => {
+  let t = 1_000_000;
+  const c = u.createProfileChallenges({ now: () => t });
+  const who = { userId: "u1", keyId: "k1", profileId: "p1" };
+  const make = () => c.create({ ...who, sessions: ["s1", "s1b"] }).challenge;
+  const take = (ch, over = {}) => c.take(ch, { ...who, session: "s1", ...over });
+  let ch = make();
+  assert.equal(take(ch, { userId: "u2" }), false);
+  assert.equal(take(ch, { session: "s2" }), false);
+  assert.equal(take(ch), true, "another login or session does not use it up");
+  assert.equal(take(ch), false, "single use");
+  ch = make();
+  assert.equal(take(ch, { profileId: "p2" }), false);
+  assert.equal(take(ch), false);
+  ch = make();
+  assert.equal(take(ch, { keyId: "k2" }), false);
+  assert.equal(take(make(), { session: "s1b" }), true);
+  const first = make(), second = make();
+  assert.equal(take(first), false, "a newer one replaces it");
+  assert.equal(take(second), true);
+  ch = make();
+  t += u.CHALLENGE_TTL_MS;
+  assert.equal(take(ch), false);
+  t += u.CHALLENGE_WINDOW_MS;
+  for (let i = 0; i < u.MAX_CHALLENGES; i++) assert.ok(make());
+  assert.ok(c.create({ ...who, sessions: ["s1"] }).retryAfter > 0);
+  assert.ok(c.create({ ...who, userId: "u2", sessions: ["s1"] }).challenge);
+});
+
+test("profile keys and TV keys never stand in for each other", () => {
+  const keys = u.createApprovalKeys({ state: {} });
+  const a = pair(), b = pair();
+  const tv = keys.add({ userId: "u1", pinOwner: "p1", v: "a", publicKey: a.pub });
+  const prof = keys.add({ userId: "u1", pinOwner: "p1", v: "a", publicKey: b.pub, profileId: "p3" });
+  assert.equal(keys.get("u1", prof), null);
+  assert.equal(keys.get("u1", tv, "profile"), null);
+  assert.equal(keys.get("u2", prof, "profile"), null);
+  const e = keys.get("u1", prof, "profile");
+  assert.ok(keys.verifyProfile(e, "c", prof, b.sign(u.profileMessage("c", "p3", prof))));
+  assert.equal(keys.verifyProfile(e, "d", prof, b.sign(u.profileMessage("c", "p3", prof))), false);
+  assert.equal(keys.verifyProfile(e, "c", prof, a.sign(u.profileMessage("c", "p3", prof))), false);
+  assert.equal(keys.verifyProfile(e, "c", prof, b.sign(u.approvalMessage("c", "p3"))), false);
+  assert.deepEqual(keys.list("u1").map((k) => [k.use, k.profileId]), [["tv", "p1"], ["profile", "p3"]]);
+  // The opened profile's own PIN changing drops it, like the authorising PIN.
+  keys.removeForOwner("p3");
+  assert.equal(keys.get("u1", prof, "profile"), null);
+  assert.ok(keys.get("u1", tv));
+});

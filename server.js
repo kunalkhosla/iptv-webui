@@ -6106,6 +6106,8 @@ const PROFILE_GATED_BYPASS = new Set([
   // Authority is the request's secret (TV) or the PIN / fingerprint key (phone).
   "/api/unlock/request", "/api/unlock/poll", "/api/unlock/cancel",
   "/api/unlock/pending", "/api/unlock/approve", "/api/unlock/devices",
+  // Open a locked profile on this phone with its fingerprint key.
+  "/api/profile/fingerprint", "/api/profile/fingerprint/challenge", "/api/profile/fingerprint/unlock",
 ]);
 // ...plus the web approval page and removing one fingerprint key.
 const PROFILE_BYPASS_RE = /^\/(open\/unlock|api\/unlock\/devices)\/[A-Za-z0-9_-]+$/;
@@ -6226,12 +6228,14 @@ app.use((req, res, next) => {
   // re-append (not setHeader) so the profile-cookie refresh below and any
   // route-level Set-Cookie all survive. (#13)
   let refreshSession = false;
+  let refreshedSession = null;
   if (sessionUser && sessionToken) {
     const issuedAt = Number(sessionToken.split(".")[2]);
     refreshSession = Number.isFinite(issuedAt) && (Date.now() - issuedAt > SESSION_REFRESH_MS);
     if (refreshSession) {
+      refreshedSession = makeSessionToken(sessionUser);
       res.append("Set-Cookie",
-        `${SESSION_COOKIE}=${encodeURIComponent(makeSessionToken(sessionUser))}; ${cookieAttrs(req, SESSION_TTL_MS / 1000)}`);
+        `${SESSION_COOKIE}=${encodeURIComponent(refreshedSession)}; ${cookieAttrs(req, SESSION_TTL_MS / 1000)}`);
     }
   }
   if (!user) {
@@ -6243,6 +6247,10 @@ app.use((req, res, next) => {
     return res.status(401).json({ error: "auth required" });
   }
   req.user = user;
+  // The cookie session(s) this request may continue as (fingerprint challenges
+  // are bound to them). Basic Auth and automation logins have none.
+  req.deviceSessions = sessionUser ? [sessionToken] : [];
+  if (refreshSession) req.deviceSessions.push(refreshedSession);
   req.account = getAccountForUser(user);
   // Profile selection. Verify ownership: cookies tied to another user's
   // profile fall through to the picker so a stolen cookie can't carry
@@ -6631,6 +6639,72 @@ app.delete("/api/unlock/devices/:keyId", (req, res) => {
   res.json({ ok: true });
 });
 
+// --- Open a locked profile with this phone's fingerprint (docs/PROFILE_PIN.md)
+// The phone signs a one-use challenge with a Keystore key it registered with
+// the PIN. Cookie sessions only: the challenge is bound to the one that asked.
+const profileChallenges = unlockLib.createProfileChallenges();
+// The profile + key this request may use, else answers the refusal (null).
+function profileKeyOf(req, res) {
+  const p = lockedProfileOf(req, req.body?.profileId);
+  if (!p) { res.status(404).json({ error: "not_locked" }); return null; }
+  const key = approvalKeys.get(req.user.id, req.body.keyId, "profile");
+  if (!key || key.profileId !== p.id || !pinsFor(p).some((o) => o.id === key.pinOwner && o.pin.v === key.v)) {
+    res.status(403).json({ error: "unknown_key" });
+    return null;
+  }
+  return { p, key, keyId: req.body.keyId };
+}
+function needsDeviceSession(req, res, next) {
+  noStore(res);
+  if (!req.deviceSessions.length) return res.status(403).json({ error: "session_required" });
+  next();
+}
+// Register. Takes the PIN itself, every time.
+app.post("/api/profile/fingerprint", unlockJson, needsDeviceSession, (req, res) => {
+  const p = lockedProfileOf(req, req.body?.profileId);
+  if (!p) return res.status(404).json({ error: "not_locked" });
+  const owner = checkPin(req, res, p, req.body.pin);
+  if (!owner) return;
+  const keyId = approvalKeys.add({ userId: req.user.id, profileId: p.id, pinOwner: owner.id, v: owner.pin.v, publicKey: req.body.publicKey, name: req.body.name });
+  if (!keyId) return res.status(400).json({ error: "bad key" });
+  console.log(`[pin] profile fingerprint key added for ${p.id}`);
+  res.json({ keyId });
+});
+app.post("/api/profile/fingerprint/challenge", unlockJson, needsDeviceSession, (req, res) => {
+  const use = profileKeyOf(req, res);
+  if (!use) return;
+  const wait = profileLock.waitMs(`fp:${req.user.id}`);
+  if (wait) return pinThrottled(res, wait);
+  const made = profileChallenges.create({ userId: req.user.id, keyId: use.keyId, profileId: use.p.id, sessions: req.deviceSessions });
+  if (made.retryAfter) return pinThrottled(res, made.retryAfter * 1000);
+  res.json(made);
+});
+// A good signature does what a correct PIN does on /api/profile/select.
+app.post("/api/profile/fingerprint/unlock", unlockJson, needsDeviceSession, (req, res) => {
+  const use = profileKeyOf(req, res);
+  if (!use) return;
+  const { p, key, keyId } = use;
+  const failKey = `fp:${req.user.id}`;
+  const wait = profileLock.waitMs(failKey);
+  if (wait) return pinThrottled(res, wait);
+  const { challenge, signature } = req.body;
+  if (!profileChallenges.take(challenge, { userId: req.user.id, keyId, profileId: p.id, session: req.deviceSessions[0] })) {
+    return res.status(410).json({ error: "gone" });
+  }
+  if (!approvalKeys.verifyProfile(key, challenge, keyId, signature)) {
+    const next = profileLock.fail(failKey);
+    console.log(`[pin] bad fingerprint signature for ${p.id}`);
+    if (next) return pinThrottled(res, next);
+    return res.status(403).json({ error: "bad_signature" });
+  }
+  profileLock.succeed(failKey);
+  dropUnlock(req, res);
+  setUnlockCookie(req, res, profileLock.issue({ userId: req.user.id, profileId: p.id, pinOwner: key.pinOwner, v: key.v }));
+  setProfileCookie(req, res, p.id);
+  console.log(`[pin] ${p.id} opened by fingerprint key`);
+  res.json({ ok: true });
+});
+
 // Set, change or remove a profile's PIN ({ password, pin }; pin null removes).
 // Only the typed account password authorises it (also the forgot-PIN path):
 // being signed in is not enough, devices have the login built in.
@@ -6658,6 +6732,7 @@ app.put("/api/profiles/:id/pin", express.json({ limit: "1kb" }), (req, res) => {
   saveProfilesToDisk();
   approvalKeys.removeForOwner(p.id);
   profileLock.succeed(`pin:${req.user.id}`);
+  profileLock.succeed(`fp:${req.user.id}`);
   console.log(`[pin] ${pin === null ? "removed" : "set"} for ${p.id}`);
   res.json({ ok: true, hasPin: !!p.pin, locked: needsPin(p) });
 });
