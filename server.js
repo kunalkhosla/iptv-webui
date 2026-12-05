@@ -7880,7 +7880,10 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   res.set("Cache-Control", "no-store");
   const mode = req.params.mode;
   // New shuffle per visit (first fetch after ~8 min idle), stable while browsing.
-  const visitSeed = homeVisitSeed(req.profileId, mode, req.get("x-khouch-internal") !== "mcp");
+  // ?rail=<category_id> = that rail's "See all": same seed as the home it was
+  // opened from (never starts a new visit), full list, no side effects.
+  const wantedRail = req.query.rail === undefined ? null : String(req.query.rail);
+  const visitSeed = homeVisitSeed(req.profileId, mode, wantedRail === null && req.get("x-khouch-internal") !== "mcp");
   console.log(`[home] ${mode} profile=${req.profileId || "-"} ${visitSeed} ua=${String(req.get("user-agent") || "-").slice(0, 40)}${req.get("x-khouch-internal") ? " internal" : ""}`);
   const userState = getProfileState(req.profileId);
   const activeProfile = findProfile(req.profileId);
@@ -8244,6 +8247,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
         title: "Continue Watching",
         total: cwTiles.length,
         items: cwTiles.slice(0, 12),
+        _all: cwTiles,
       });
     }
     // New episodes (lib/new-episodes.js): followed series with episodes the
@@ -8282,13 +8286,13 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       if (nowTiles.length) rails.push({ title: "Now on Khouch", category_id: "__rail-now-on-khouch", total: nowTiles.length, items: nowTiles });
     }
     if (histTiles.length) {
-      // __recents = web PSEUDO.RECENTS / Android CategoryScreen: client-side
-      // "See all" over userState.recents. Hint only; server doesn't render it.
+      // __recents = web PSEUDO.RECENTS.
       rails.push({
         title: "Recently Watched",
         category_id: "__recents",
         total: histTiles.length,
         items: histTiles.slice(0, 12),
+        _all: histTiles,
       });
     }
   }
@@ -8326,6 +8330,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
         blurb: tonightDigest.summary || null,
         total: tnTiles.length,
         items: tnTiles.slice(0, 20),
+        _all: tnTiles,
       });
     }
   }
@@ -8440,6 +8445,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
           title: "For You",
           total: fyTiles.length,
           items: fyTiles.slice(0, 20),
+          _all: fyTiles,
           // Client-side flag: only this rail's tiles get the "seen it,
           // not now" affordance — it's a recommendation-snooze concept,
           // meaningless on a plain browse/category rail.
@@ -8592,7 +8598,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
         total: trailerTiles.length,
         items: trailerTiles.slice(0, 40),
       });
-      if (!req.get("x-khouch-internal")) {
+      if (wantedRail === null && !req.get("x-khouch-internal")) {
         trailerPrefetch.enqueue(trailerTiles.slice(0, 12).map((x) => ({ key: x.trailer_key, trailerKey: x.trailer_key })));
       }
     }
@@ -8689,6 +8695,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       category_id: pseudoCatId,
       total: eligible.length,
       items: eligible.slice(0, 12),
+      _all: eligible,
     };
   };
   const myListRail = userRail("Watch Later",   "__mylist", userState.myList?.[mode]);
@@ -8721,11 +8728,13 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
         .map((s) => tileFor(s, null))
         .filter((t) => t && !isKidBlocked(t));
       if (edTiles.length >= 4) {
+        const ordered = jitterOrder(edTiles, seededRng(`ed:${visitSeed}:${req.profileId}:${er.title}`), 30);
         rails.push({
           title: er.title,
           blurb: er.blurb || null,
           total: edTiles.length,
-          items: jitterOrder(edTiles, seededRng(`ed:${visitSeed}:${req.profileId}:${er.title}`), 30).slice(0, 20),
+          items: ordered.slice(0, 20),
+          _all: ordered,
         });
       }
     }
@@ -9261,7 +9270,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   }
   // Warm the hero's trailers so its muted previews are ready (background,
   // one at a time, yields while anyone is streaming).
-  if (mode !== "live" && !req.get("x-khouch-internal")) {
+  if (mode !== "live" && wantedRail === null && !req.get("x-khouch-internal")) {
     try { trailerPrefetch.enqueue(hero.filter((h) => h.trailer_key).slice(0, 4).map((h) => ({ key: h.trailer_key, trailerKey: h.trailer_key }))); } catch {}
   }
 
@@ -9320,6 +9329,21 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       .replace(/^-+|-+$/g, "");
     if (slug) r.category_id = `__rail-${slug}`;
   }
+
+  // "See all": rails capped for the home payload carry their full list in `_all`
+  // (rail order). Same shape as home with only that rail; the apps and web
+  // rely on it starting with exactly the rail's tiles.
+  if (wantedRail !== null) {
+    const found = rails.find((r) => r.category_id === wantedRail);
+    const { _all, ...rail } = found || {};
+    // The panel rating goes along for the grids' star badge.
+    const items = found && (_all || rail.items).map((tile) => {
+      const rating = ix.byId.get(tile.id)?.rating;
+      return rating ? { ...tile, rating: String(rating) } : tile;
+    });
+    return res.json({ mode, ready: ix.ready, rails: found ? [{ ...rail, items }] : [] });
+  }
+  for (const r of rails) delete r._all;
 
   // Warm the detail-info cache for what the user is most likely to open:
   // hero first, then the leading rails' first items. Fire-and-forget.
@@ -11921,9 +11945,9 @@ app.get("/api/:mode(live|movie|series|disk)/streams", async (req, res, next) => 
     // even though every item technically had a non-null `icon`.
     const withPosterFallback = (s) => {
       if (mode === "live") return s;
-      const t = tmdbCache[`${mode}:${s.id}`];
-      if (!t?.poster_path) return s;
-      return { ...s, icon: `${TMDB_IMG_BASE}/w342${t.poster_path}` };
+      // Same poster rule as the home rails (lib/poster.js).
+      const poster = posterUrl(tmdbCache[`${mode}:${s.id}`], s.icon);
+      return poster ? { ...s, icon: poster } : s;
     };
     // Optional offset/limit — opt-in only. Without `limit` the response
     // stays a bare array (unchanged), which the Android app's

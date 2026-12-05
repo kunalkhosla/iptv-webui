@@ -714,6 +714,15 @@ async function fetchCategoryPage(mode, catId, offset) {
   return r.json(); // { items, total, hasMore }
 }
 
+// A home rail's full "See all" list ([] = no such rail); null when the fetch failed.
+async function fetchRail(mode, id) {
+  try {
+    const r = await fetch(`/api/home/${mode}?rail=${encodeURIComponent(id)}`, { cache: "no-store" });
+    if (!r.ok) return null;
+    return (await r.json()).rails?.find(x => x.category_id === id)?.items || [];
+  } catch { return null; }
+}
+
 // Single-item lookup (~200B, served from the server's in-memory index)
 // and a small-concurrency batch wrapper for resolving a bounded id set
 // (recents/favorites/my-list/deep-links) without needing the full
@@ -1286,23 +1295,46 @@ function refreshView() {
   }
 }
 
+// Bumped per selectCategory(); a slower, older one must not render over a newer view.
+let selectSeq = 0;
+
 async function selectCategory(id, opts = {}) {
+  const seq = ++selectSeq;
+  const mode = state.mode;
   ms().activeCatId = id;
   state.query = "";
   el.search.value = "";
   if (typeof syncSearchClearVisibility === "function") syncSearchClearVisibility();
   showGrid();
-  if (id === PSEUDO.RECENTS || id === PSEUDO.FAVS || id === PSEUDO.MY_LIST) {
+  const stale = () => seq !== selectSeq || state.mode !== mode || state.view !== "grid" || ms().activeCatId !== id;
+  if (String(id).startsWith("__rail-")) {
+    el.grid.innerHTML = `<div class="empty">Loading…</div>`;
+    const full = await fetchRail(mode, id);
+    if (stale()) return;
+    // Fetch failed: the tiles the home already has.
+    const cached = (state.home[mode]?.rails || []).find(r => r.category_id === id)?.items;
+    ms().byCat.set(String(id), full || cached || []);
+  } else if (id === PSEUDO.RECENTS || id === PSEUDO.FAVS || id === PSEUDO.MY_LIST) {
     // Membership is user-mutable (a favorite/my-list toggle, a new play
     // pushing to recents) — unlike a real category, refetch every visit
     // rather than caching forever in byCat.
     el.grid.innerHTML = `<div class="empty">Loading…</div>`;
-    const ids = id === PSEUDO.RECENTS ? state.recents[state.mode]
-              : id === PSEUDO.FAVS   ? [...state.favorites[state.mode]]
-              :                        [...state.myList[state.mode]];
+    const ids = id === PSEUDO.RECENTS ? state.recents[mode]
+              : id === PSEUDO.FAVS   ? [...state.favorites[mode]]
+              :                        [...state.myList[mode]];
     try {
-      let items = await resolveIdsToItems(state.mode, ids);
-      if (id === PSEUDO.RECENTS) items = items.filter(s => !isHiddenFromRecents(state.mode, s));
+      // VOD: the home rail's full list (already profile-gated by the server),
+      // each tile on top of its index entry. Live keeps the index entries
+      // (EPG / catch-up fields), as does a failed rail fetch.
+      const rail = mode === "live" ? null : await fetchRail(mode, id);
+      let items = await resolveIdsToItems(mode, rail ? rail.map(t => t.id) : ids);
+      if (rail) {
+        const byId = new Map(items.map(s => [String(s.id), s]));
+        items = rail.map(t => ({ ...byId.get(String(t.id)), ...t }));
+      } else if (id === PSEUDO.RECENTS) {
+        items = items.filter(s => !isHiddenFromRecents(mode, s));
+      }
+      if (stale()) return;
       ms().byCat.set(String(id), items);
     } catch (e) { toast(`Load failed: ${e.message}`, 4000); }
   } else {
@@ -3444,14 +3476,11 @@ function currentList() {
   // (via resolveIdsToItems() or loadCategoryStreams()) before renderGrid()
   // runs, so they now fall through to the generic byCat lookup below —
   // same as any real category.
-  // Server-emitted rails that don't map to a real panel category get
-  // a `__rail-<slug>` pseudo id. The grid for those just shows the
-  // rail's items as-emitted by /api/home — which is already filtered
-  // for this profile (kids cert, title language). Covers smart rails
-  // ("New on Khouch · 2026", "Action", "Hidden Gems"), Recently Added,
-  // and anything else the server flags this way.
+  // `__rail-<slug>` pseudo ids (server rails with no panel category) are in
+  // byCat too once selectCategory() fetched the full list; until then the
+  // rail's items as the home sent them.
   const catId = String(m.activeCatId || "");
-  if (catId.startsWith("__rail-") && state.home[state.mode]) {
+  if (catId.startsWith("__rail-") && !m.byCat.has(catId) && state.home[state.mode]) {
     const rail = (state.home[state.mode].rails || [])
       .find(r => r.category_id === catId);
     if (rail && Array.isArray(rail.items)) return rail.items;
@@ -3467,7 +3496,9 @@ function applySort(list) {
   // desc, "New on Khouch" by vote_count, etc.). Re-sorting client-side
   // would discard that intent.
   const cid = String(ms().activeCatId || "");
-  if (state.query || cid === PSEUDO.RECENTS || cid.startsWith("__rail-")) return list;
+  // VOD Favorites / Watch Later keep the home rail's order too.
+  const railOrdered = state.mode !== "live" && (cid === PSEUDO.FAVS || cid === PSEUDO.MY_LIST);
+  if (state.query || railOrdered || cid === PSEUDO.RECENTS || cid.startsWith("__rail-")) return list;
   const cfg = state.sort[state.mode];
   // Paginated VOD categories are already ordered server-side (see
   // fetchCategoryPage). Re-sorting the partial loaded pages here would
