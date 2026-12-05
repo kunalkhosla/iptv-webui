@@ -66,7 +66,7 @@ login approves it; only the TV that asked gets the unlock.
 ## Open a profile with a fingerprint (phone app)
 
 After a correct PIN on the phone's profile picker the app offers "Unlock with
-fingerprint" (also in Settings). From then on picking that locked profile shows
+fingerprint" (also in Settings); turning it on takes the PIN again. From then on picking that locked profile shows
 the system fingerprint prompt; the PIN pad is always the fallback.
 
 | Call | Notes |
@@ -82,8 +82,9 @@ the system fingerprint prompt; the PIN pad is always the fallback.
 - The key opens that one profile only and cannot approve a TV (and a TV
   approval key cannot open a profile): they are separate keys and toggles.
 - Revoked by setting, changing or removing the profile's PIN or the PIN that
-  authorised the key; turned off in the app's Settings or on sign-out
-  (`DELETE /api/unlock/devices/:keyId`); the Keystore half dies when a
+  authorised the key; turned off in the app's Settings
+  (`DELETE /api/unlock/devices/:keyId`). Sign-out deletes the phone's private
+  key (the server record is then unusable). The Keystore half dies when a
   fingerprint is added to the phone. An unlock already issued runs its normal
   course.
 - Any fingerprint registered on that phone can use the key, a child's included.
