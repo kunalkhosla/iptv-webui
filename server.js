@@ -11959,15 +11959,15 @@ const recHandoffToken = (id) => crypto.createHmac("sha256", PROXY_SECRET).update
 // A manifest request carrying a valid token for a pending recording of this channel: the caller IS the viewer.
 function recBindHandoff(req, mode, id) {
   const vt = typeof req.query.vt === "string" ? req.query.vt : "";
-  if (!vt || mode !== "live") return;
+  if (!/^[0-9a-f]{16}$/.test(vt) || mode !== "live") return;
   for (const rec of recs.values()) {
     if (rec.dead || !rec.handoffUntil || String(rec.stream_id) !== String(id) || !recLib.isActive(rec)) continue;
     const want = recHandoffToken(rec.id);
     if (vt.length !== want.length || !crypto.timingSafeEqual(Buffer.from(vt), Buffer.from(want))) continue;
     rec.handoffUntil = null;
-    rec.viewerBoundAt = Date.now();
     saveRecordings();
     console.log(`[record] ${rec.id} viewer handed over on live:${id}`);
+    recordTick().catch(() => {}); // start the tee now, not up to a tick later
   }
 }
 
