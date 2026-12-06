@@ -635,7 +635,7 @@ async function resolveEpisodeExt(actx, id, sidHint = null) {
   let info = cachedSeriesInfo(actx, sid);
   let ext = episodeExtFromInfo(info, id);
   if (!ext) {
-    try { info = await xtream(MODES.series.info, params, { actx, timeout: INFO_PANEL_TIMEOUT_MS }); } catch { info = null; }
+    try { info = await xtream(MODES.series.info, params, { actx, timeout: 8000 }); } catch { info = null; }
     ext = episodeExtFromInfo(info, id);
   }
   if (!ext) ext = episodeExtFromInfo((await infoStore.get(xtreamKey(actx, MODES.series.info, params)).catch(() => null))?.v, id);
@@ -19401,7 +19401,7 @@ app.get("/api/tracks/:mode(movie|series)/:id.:ext", async (req, res) => {
       return res.json({ audioTracks: learned.audioTracks.map(audioTracksLib.publicTrack), ...(cur != null ? { currentTrack: cur } : {}) });
     }
     const probed = await Promise.race([
-      probePanelTracks(mode, id, streamExt),
+      probePanelTracks(mode, id, mode === "series" ? ((await resolveEpisodeExt(currentAccount(), id, typeof req.query.series === "string" ? req.query.series : null)) || req.params.ext) : req.params.ext),
       new Promise((r) => setTimeout(() => r(null), 10000)),
     ]);
     const out = { audioTracks: ((probed && probed.audioTracks) || []).map(audioTracksLib.publicTrack) };
