@@ -2220,6 +2220,14 @@ function renderBrowseChipStrip(mode) {
     night.onclick = () => openMovieNight();
     bar.appendChild(night);
   }
+  if ((mode === "movie" || mode === "series") && state.view !== "collection") {
+    const ps = document.createElement("button");
+    ps.type = "button";
+    ps.className = "guide-quick-chip play-something-btn";
+    ps.textContent = "Play something";
+    ps.onclick = () => openPlaySomething(mode, false);
+    bar.appendChild(ps);
+  }
   return bar;
 }
 
@@ -6748,6 +6756,7 @@ function renderPosterMenu(mode, item, tmdbResult) {
     <div class="pm-info">MATCHED${matched ? `<br>` : ""}${matched}</div>
     <button type="button" data-action="refresh">Refresh poster</button>
   `;
+  if (typeof histPosterMenuActions === "function") histPosterMenuActions(dd, mode, item);
   // Wire the refresh button — clears server + client caches and
   // re-runs the TMDB enrichment so a wrong match self-heals.
   dd.querySelector('button[data-action="refresh"]').onclick = async () => {
@@ -9017,6 +9026,7 @@ for (const item of el.settingsMenu.querySelectorAll(".settings-item")) {
     if (action === "filter") openFilterModal();
     else if (action === "refine") openRefineModal();
     else if (action === "notify-list") openNotifyList();
+    else if (action === "history") openHistory();
     else if (action === "match-alerts") openMatchAlerts();
     else if (action === "my-lists") openMyLists();
     else if (action === "refresh") el.refresh.click();

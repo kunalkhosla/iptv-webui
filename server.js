@@ -611,6 +611,7 @@ const audioTracksLib = require("./lib/audio-tracks");
 const notifyMeLib = require("./lib/notify-me");
 const listsLib = require("./lib/lists");
 const matchLib = require("./lib/match-alerts");
+const historyLib = require("./lib/history");
 const movieNightLib = require("./lib/movie-night");
 const top10Lib = require("./lib/top10");
 const newEpisodesLib = require("./lib/new-episodes");
@@ -2895,6 +2896,12 @@ function emptyUserState() {
     // changed only through /api/lists and /api/queue, never by PUT /api/user-state.
     lists: [],
     queue: [],
+    // Watch history (lib/history.js, docs/HISTORY.md), all server-owned.
+    playLog: [],
+    hidden: [],
+    watchedTomb: {},
+    seriesDone: {},
+    historyPaused: false,
   };
 }
 function normalizeSeriesSeen(v) {
@@ -2935,6 +2942,11 @@ function normalizeUserState(d) {
     matchFollows: matchLib.normalizeFollows(d?.matchFollows),
     lists: listsLib.normalizeLists(d?.lists),
     queue: listsLib.normalizeQueue(d?.queue),
+    playLog: historyLib.normalizeLog(d?.playLog),
+    hidden: historyLib.normalizeHidden(d?.hidden),
+    watchedTomb: historyLib.normalizeTomb(d?.watchedTomb),
+    seriesDone: historyLib.normalizeSeriesDone(d?.seriesDone),
+    historyPaused: d?.historyPaused === true,
   };
 }
 
@@ -7195,7 +7207,7 @@ app.get("/api/bootstrap", async (req, res, next) => {
         // categories-only refresh (?lite=1) and ignores userState.
         if (!req.query.lite) clearPendingListAdds(pid);
         // Server-owned internals stay home; the Notify-me list goes out in its public shape.
-        const { seriesSeen, notifyMe, matchFollows, lists, queue, ...st } = getProfileState(pid);
+        const { seriesSeen, notifyMe, matchFollows, lists, queue, playLog, watchedTomb, seriesDone, ...st } = getProfileState(pid);
         return { ...st, notifyMe: (notifyMe || []).map(notifyMeLib.publicView) };
       })(),
       // Authoritative chip-filter and kids-cert configuration. Both
@@ -8049,6 +8061,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   console.log(`[home] ${mode} profile=${req.profileId || "-"} ${visitSeed} ua=${String(req.get("user-agent") || "-").slice(0, 40)}${req.get("x-khouch-internal") ? " internal" : ""}`);
   const userState = getProfileState(req.profileId);
   const activeProfile = findProfile(req.profileId);
+  const hiddenTitle = historyLib.hiddenFilter(userState.hidden, (m, id) => indexes[m]?.byId?.get(id)?.tmdb_id || null);
   const kidsAge = (() => {
     const by = activeProfile?.kidsBirthYear;
     if (!by) return null;
@@ -8382,8 +8395,21 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
         if (Number.isFinite(n)) watchedIds.push(normalizeId(n));
       }
     }
+    // This profile's own play log (movie id / series id -> newest play).
+    const ownTimes = new Map();
+    {
+      const epToSid = historyLib.episodeToSeries(userState);
+      for (const e of userState.playLog || []) {
+        if (!e.k.startsWith(mode + ":")) continue;
+        const raw = parseInt(e.k.slice(mode.length + 1), 10);
+        const sid = mode === "series" ? (e.sid ?? epToSid.get(String(raw))) : raw;
+        if (sid == null) continue;
+        const id = mode === "series" ? normalizeId(sid) : raw;
+        if (Number.isFinite(id) && (ownTimes.get(id) || 0) < e.t) ownTimes.set(id, e.t);
+      }
+    }
     const { continueIds, historyIds } = selectContinueAndHistory({
-      mode, progressById, recentIds, lpForMode, watchedIds,
+      mode, progressById, recentIds, lpForMode, ownTimes, watchedIds,
       lastEpisode: userState.lastEpisode || {},
     });
     const tilesFor = (ids, withProgress) => ids
@@ -8925,24 +8951,11 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   // panel taxonomy can still do so.
   if (mode !== "live") {
     const smartStart = rails.length;
-    // This profile's own plays with timestamps, newest first. The play
-    // timestamps live in the household-level lastPlayed store (profile
-    // state has none); intersect with the profile's recents/progress so
-    // another member's titles never name a rail on this profile (kids).
-    const myPlays = (() => {
-      if (mode === "series") {
-        // Series timestamps are keyed by EPISODE id and progress keys are episode ids,
-        // so use the profile's recents (show ids, newest first) as the history.
-        return (userState.recents?.series || []).map((id) => [String(id), 0]);
-      }
-      const mine = new Set((userState.recents?.[mode] || []).map(String));
-      for (const k of Object.keys(userState.progress || {})) {
-        if (k.startsWith(mode + ":")) mine.add(k.split(":", 2)[1]);
-      }
-      return Object.entries(getLastPlayedFor(currentAccount())[mode] || {})
-        .filter(([id]) => mine.has(String(id)))
-        .sort((x, y) => y[1] - x[1]);
-    })();
+    // Seeds for "Because you watched": this profile's own finished / mostly
+    // watched titles, newest first (lib/history.js). Never another member's.
+    const myPlays = historyLib.recentCompleted(userState, mode, 25)
+      .filter((id) => !hiddenTitle(mode, id))
+      .map((id) => [String(id), 0]);
     const tmdbBy = (s) => tmdbFor(s.id);
     // Build the pool, deduplicating by tmdb_id so a movie that the
     // panel ships in 5 quality / language / dub variants doesn't take
@@ -9001,9 +9014,9 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     const RAIL_CAP = 100;
     const MIN_RAIL = 15;
     const railSeed = `rails:${visitSeed}:${req.profileId}:${mode}`;
-    const addRail = (title, items, { jitter = true } = {}) => {
+    const addRail = (title, items, { jitter = true, min = MIN_RAIL } = {}) => {
       const eligible = items.filter(p => !surfacedIds.has(p.s.id));
-      if (eligible.length < MIN_RAIL) return;
+      if (eligible.length < min) return;
       // Soft-shuffle quality-sorted rails so the leading titles rotate;
       // ordered rails (franchise by year, TMDB-ranked recs) opt out.
       const ordered = jitter
@@ -9077,7 +9090,8 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       .filter(Number.isFinite);
     for (const lastPlayId of lastPlayIds) {
       const lpEntry = tmdbFor(lastPlayId);
-      const recIds = lpEntry && Array.isArray(lpEntry.recommendations) ? lpEntry.recommendations : [];
+      // TMDB's recommendations first, then its "similar" list (what /api/similar uses).
+      const recIds = lpEntry ? [...new Set([...(lpEntry.recommendations || []), ...(lpEntry.similar || [])])] : [];
       if (recIds.length) {
         const recSet = new Set(recIds);
         const recItems = pool
@@ -9088,7 +9102,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
           .sort((a, b) => recIds.indexOf(a.t.tmdb_id) - recIds.indexOf(b.t.tmdb_id));
         const refName = ix.byId.get(lastPlayId)?.name || lpEntry?.tmdb_title || "what you watched";
         const refClean = lpEntry?.tmdb_title || refName.replace(/\s*\(.*$/, "").trim();
-        addRail(`Because you watched ${refClean}`, recItems, { jitter: false });
+        addRail(`Because you watched ${refClean}`, recItems, { jitter: false, min: 6 });
       }
     }
 
@@ -9476,6 +9490,21 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     });
   }
 
+  // "Not interested": titles this profile hid never show on a rail or as the hero.
+  if (userState.hidden?.length && (mode === "movie" || mode === "series")) {
+    const isHiddenTitle = hiddenTitle;
+    const keep = (t) => !isHiddenTitle(mode, t.id);
+    for (const r of rails) {
+      const before = r.items.length;
+      r.items = r.items.filter(keep);
+      if (r._all) r._all = r._all.filter(keep);
+      if (r.items.length !== before) r.total = Math.max(0, (r.total || before) - (before - r.items.length));
+    }
+    for (let i = rails.length - 1; i >= 0; i--) if (!rails[i].items.length) rails.splice(i, 1);
+    if (Array.isArray(hero)) { const h2 = hero.filter(keep); hero.length = 0; hero.push(...h2); }
+    if (houseTop10?.items) houseTop10 = { ...houseTop10, items: houseTop10.items.filter(keep) };
+  }
+
   // Universal "See all ›" support: every rail without an explicit
   // category_id (panel category id or a known PSEUDO.* string) gets a
   // synthesized one based on its title. The web client knows how to
@@ -9700,10 +9729,257 @@ app.get("/api/collection/:lang/:mode(movie|series)", (req, res) => {
 
 // Records a play event. The frontend hits this when starting playback so the
 // "last played" timestamp is shared across browsers / devices.
+// Optional body {seriesId, season, episode} names the episode's series (else the
+// profile's series pointer does). A profile with history paused records nothing.
 app.post("/api/play-event/:mode(live|movie|series|disk)/:id", express.json(), (req, res) => {
-  recordLastPlayed(req.params.mode, req.params.id);
+  const userState = getProfileState(req.profileId);
+  const { mode, id } = req.params;
+  if (userState.historyPaused && mode !== "live") return res.json({ ok: true, paused: true });
+  recordLastPlayed(mode, id);
+  if ((mode === "movie" || mode === "series") && /^\d{1,17}$/.test(id)) {
+    const b = req.body || {};
+    const sid = mode === "series" ? (b.seriesId ?? historyLib.episodeToSeries(userState).get(String(id)) ?? null) : null;
+    historyLib.logPlay(userState, { mode, id, sid, season: b.season, episode: b.episode });
+    historyLib.clearTombstones(userState, mode, id);
+    if (sid != null) delete userState.seriesDone[String(sid)];
+    scheduleUserStateSave();
+  }
   const lp = getLastPlayedFor(currentAccount());
-  res.json({ ok: true, ts: lp[req.params.mode][String(req.params.id)] });
+  res.json({ ok: true, ts: lp[mode][String(id)] });
+});
+
+// ── Watch history (lib/history.js, docs/HISTORY.md) ────────────────────────
+// Every route acts on the ACTIVE profile only (req.profileId): no route takes a
+// profile id, so a kid profile cannot read or change another profile's history,
+// and a PIN-locked adult profile has no active profile until it is unlocked.
+const HIST_MODES = new Set(["movie", "series"]);
+// What this profile may see of a catalog title: its tile, or null (gone / kid-blocked).
+function historyTileFor(actx, profile, mode, id) {
+  const ix = indexes[mode];
+  const s = ix?.byId?.get(id) ?? ix?.byId?.get(parseInt(id, 10));
+  if (!s) return null;
+  if (makeKidsBlocker(profile)({ us_cert: vodCert(actx, mode, s) })) return null;
+  return vodTile(actx, mode, s);
+}
+app.get("/api/history", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const st = getProfileState(req.profileId);
+  const actx = currentAccount();
+  const profile = findProfile(req.profileId);
+  const rows = historyLib.buildHistory(st, { lastPlayed: getLastPlayedFor(actx) });
+  const items = [];
+  for (const row of rows) {
+    const tile = historyTileFor(actx, profile, row.mode, row.id);
+    if (tile) items.push({ ...tile, ...row });
+  }
+  const hidden = [];
+  for (const h of st.hidden || []) {
+    const tile = historyTileFor(actx, profile, h.mode, h.id);
+    if (!tile && makeKidsBlocker(profile)({ us_cert: "X" })) continue; // a kid never sees a title it may not
+    hidden.push({ mode: h.mode, id: h.id, name: tile?.name || h.name || String(h.id), poster: tile?.poster || null, t: h.t });
+  }
+  res.json({ paused: st.historyPaused === true, items, hidden });
+});
+// Forget one title (its plays, position, Continue Watching entry, watched marks).
+app.delete("/api/history/:mode(movie|series)/:id(\\d{1,17})", async (req, res) => {
+  const st = getProfileState(req.profileId);
+  const extra = req.params.mode === "series" ? ((await seriesEpisodeIds(req.params.id, currentAccount()).catch(() => null)) || []).map((e) => e.id) : [];
+  historyLib.removeTitle(st, req.params.mode, req.params.id, Date.now(), extra);
+  if (st.seenSnooze?.[req.params.mode]) delete st.seenSnooze[req.params.mode][req.params.id];
+  scheduleUserStateSave();
+  res.json({ ok: true });
+});
+app.delete("/api/history", (req, res) => {
+  historyLib.clearAll(getProfileState(req.profileId));
+  scheduleUserStateSave();
+  res.json({ ok: true });
+});
+app.put("/api/history/pause", express.json(), (req, res) => {
+  if (typeof req.body?.paused !== "boolean") return res.status(400).json({ error: "paused must be true or false" });
+  getProfileState(req.profileId).historyPaused = req.body.paused;
+  scheduleUserStateSave();
+  res.json({ ok: true, paused: req.body.paused });
+});
+// "Not interested": keep a title off this profile's rails and For You (undo with hidden:false).
+app.post("/api/history/hide", express.json(), (req, res) => {
+  const { mode, id, hidden } = req.body || {};
+  if (!HIST_MODES.has(mode) || !historyLib.isId(id) || typeof hidden !== "boolean") return res.status(400).json({ error: "bad request" });
+  const st = getProfileState(req.profileId);
+  const s = indexes[mode]?.byId?.get(Number(id));
+  if (hidden && !historyTileFor(currentAccount(), findProfile(req.profileId), mode, id)) return res.status(404).json({ error: "not_found" });
+  historyLib.setHidden(st, { mode, id, tmdb: s?.tmdb_id || null, name: s?.name || null, hidden });
+  scheduleUserStateSave();
+  res.json({ ok: true, hidden: st.hidden.length });
+});
+// Series episodes by season from the cached / live panel info (metadata only).
+async function seriesEpisodeIds(id, actx) {
+  const params = { series_id: id };
+  const infoKey = xtreamKey(actx, MODES.series.info, params);
+  let info = cache.get(infoKey)?.v || null;
+  if (!info?.episodes) { try { info = await xtream(MODES.series.info, params, { actx, timeout: INFO_PANEL_TIMEOUT_MS }); } catch { info = null; } }
+  if (!info?.episodes) info = (await infoStore.get(infoKey).catch(() => null))?.v || null;
+  if (!info?.episodes || typeof info.episodes !== "object") return null;
+  const out = [];
+  for (const [sn, list] of Object.entries(info.episodes)) {
+    if (!Array.isArray(list)) continue;
+    for (const ep of list) {
+      if (!/^\d{1,17}$/.test(String(ep?.id))) continue;
+      out.push({ id: String(ep.id), season: Number(ep.season ?? sn), episode: Number(ep.episode_num) || null });
+    }
+  }
+  return out.sort((a, b) => a.season - b.season || (a.episode || 0) - (b.episode || 0));
+}
+// Mark a movie, an episode, a season or a whole series watched / unwatched.
+// {mode, id, watched, episodeId?, season?}: for a series `id` is the series id.
+app.post("/api/history/watched", express.json(), async (req, res, next) => {
+  try {
+    const { mode, id, watched } = req.body || {};
+    const episodeId = req.body?.episodeId ?? undefined, season = req.body?.season ?? undefined;
+    if (!HIST_MODES.has(mode) || !historyLib.isId(id) || typeof watched !== "boolean") return res.status(400).json({ error: "bad request" });
+    const st = getProfileState(req.profileId);
+    const actx = currentAccount();
+    const now = Date.now();
+    const paused = st.historyPaused === true;
+    if (mode === "movie") {
+      if (watched) {
+        delete st.progress[`movie:${id}`];
+        historyLib.markWatched(st, "movie", [id], now);
+        if (!paused) historyLib.logPlay(st, { mode, id, now });
+      } else {
+        historyLib.removeTitle(st, "movie", id, now);
+        if (st.seenSnooze?.movie) delete st.seenSnooze.movie[String(id)];
+      }
+      scheduleUserStateSave();
+      return res.json({ ok: true, count: 1 });
+    }
+    // Series
+    if (!watched && episodeId === undefined && season === undefined) {
+      const extra = ((await seriesEpisodeIds(id, actx).catch(() => null)) || []).map((e) => e.id);
+      historyLib.removeTitle(st, "series", id, now, extra);
+      if (st.seenSnooze?.series) delete st.seenSnooze.series[String(id)];
+      scheduleUserStateSave();
+      return res.json({ ok: true, count: 0 });
+    }
+    let eps;
+    if (episodeId !== undefined) {
+      if (!historyLib.isId(episodeId)) return res.status(400).json({ error: "bad episodeId" });
+      eps = [{ id: String(episodeId), season: Number.isFinite(Number(season)) ? Number(season) : null, episode: null }];
+    } else {
+      const all = await seriesEpisodeIds(id, actx);
+      if (!all) return res.status(503).json({ error: "info_unavailable" });
+      eps = season === undefined ? all : all.filter((e) => e.season === Number(season));
+      if (!eps.length) return res.status(404).json({ error: "no such season" });
+    }
+    const ids = eps.map((e) => e.id);
+    const sidKey = String(Number(id));
+    if (watched) {
+      historyLib.markWatched(st, "series", ids, now);
+      for (const e of ids) delete st.progress[`series:${e}`];
+      const last = eps[eps.length - 1];
+      if (!paused) {
+        historyLib.logPlay(st, { mode: "series", id: last.id, sid: id, season: last.season, episode: last.episode, now });
+        const list = Array.isArray(st.recents.series) ? st.recents.series : [];
+        st.recents.series = [Number(id), ...list.filter((x) => Number(x) !== Number(id))].slice(0, 100);
+      }
+      // Move the series' "continue" pointer past what is now watched.
+      const done = new Set(ids);
+      for (let i = 0; i < 600; i++) {
+        const le = st.lastEpisode?.[sidKey];
+        if (!le || !done.has(String(le.episode_id))) break;
+        const before = String(le.episode_id);
+        try { advanceToNextEpisode(st, before); } catch { break; }
+        if (String(st.lastEpisode?.[sidKey]?.episode_id) === before) break;
+      }
+      if (episodeId === undefined && season === undefined) st.seriesDone[sidKey] = now;
+    } else {
+      historyLib.markUnwatched(st, "series", ids, now);
+      for (const e of ids) delete st.progress[`series:${e}`];
+      const gone = new Set(ids);
+      st.playLog = st.playLog.filter((e) => !(e.k.startsWith("series:") && gone.has(e.k.slice(7))));
+      delete st.seriesDone[sidKey];
+    }
+    scheduleUserStateSave();
+    res.json({ ok: true, count: ids.length });
+  } catch (e) { next(e); }
+});
+
+// "Play something": one good title for this profile that it has not seen, as a
+// suggestion to confirm (the client never starts a stream from it). Order: For You
+// picks, then what the profile's finished titles lead to, then the best rated.
+// ?mode=movie|series  ?short=1 (movies under 100 min)  ?exclude=id,id (already offered)
+app.get("/api/play-something", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const mode = req.query.mode === "series" ? "series" : "movie";
+  const short = req.query.short === "1" && mode === "movie";
+  const exclude = new Set(String(req.query.exclude || "").split(",").filter((x) => /^\d{1,17}$/.test(x)).slice(0, 60));
+  const ix = indexes[mode];
+  if (!ix?.ready) return res.json({ item: null, reason: "not_ready" });
+  const st = getProfileState(req.profileId);
+  const actx = currentAccount();
+  const profile = findProfile(req.profileId);
+  const kidBlocked = makeKidsBlocker(profile);
+  const gate = vodGateFor(st, mode);
+  const hiddenTitle = historyLib.hiddenFilter(st.hidden, (m, id) => ix.byId.get(id)?.tmdb_id || null);
+  const seen = startedIdsFor(st, mode);
+  for (const w of st.watched || []) if (String(w).startsWith(mode + ":")) seen.add(String(w).slice(mode.length + 1));
+  for (const e of st.playLog || []) if (e.k.startsWith("movie:") && mode === "movie") seen.add(e.k.slice(6));
+  if (mode === "series") {
+    const epToSid = historyLib.episodeToSeries(st);
+    for (const e of st.playLog || []) if (e.k.startsWith("series:")) { const sid = e.sid ?? epToSid.get(e.k.slice(7)); if (sid != null) seen.add(String(sid)); }
+    for (const sid of Object.keys(st.seriesDone || {})) seen.add(sid);
+  }
+  for (const id of st.feedback?.down?.[mode] || []) seen.add(String(id));
+  const nowMs = Date.now();
+  for (const [id, exp] of Object.entries(st.seenSnooze?.[mode] || {})) if (exp > nowMs) seen.add(String(id));
+  const hider = makeVariantHider(ix, (x) => gate.passes(x) && !kidBlocked({ us_cert: vodCert(actx, mode, x) }), gate.isoSet);
+  const used = new Set();
+  const offer = (raw, reason) => {
+    const s = raw ? hider.resolve(raw) : null;
+    if (!s || used.has(s.id)) return null;
+    const ids = [String(s.id), String(raw.id), String(s.canonicalId || "")];
+    if (ids.some((x) => exclude.has(x) || seen.has(x)) || hiddenTitle(mode, s.id) || hiddenTitle(mode, raw.id)) return null;
+    if (!gate.passes(s) || gate.isLowQuality(s) || kidBlocked({ us_cert: vodCert(actx, mode, s) })) return null;
+    const t = vodMeta(actx, mode, s);
+    if (short && !(t?.runtime > 0 && t.runtime <= 100)) return null;
+    used.add(s.id);
+    return { raw, s, t, reason };
+  };
+  const tiers = [];
+  const picks = tasteProfiles[req.profileId]?.picks?.[mode];
+  if (Array.isArray(picks)) tiers.push(picks.map((id) => offer(ix.byId.get(id) ?? ix.byId.get(parseInt(id, 10)), "Picked for you")));
+  for (const seed of historyLib.recentCompleted(st, mode, 3)) {
+    const seedT = tmdbCache[`${mode}:${seed}`];
+    const name = seedT?.tmdb_title || ix.byId.get(seed)?.name;
+    const recIds = [...new Set([...(seedT?.recommendations || []), ...(seedT?.similar || [])])];
+    const row = [];
+    for (const tid of recIds) for (const m of ix.byTmdb?.get(tid) || []) row.push(offer(m, name ? `Because you watched ${name}` : "Like what you watched"));
+    tiers.push(row);
+  }
+  const good = [];
+  for (const s of ix.byId.values()) {
+    const t = vodMeta(actx, mode, s);
+    if (t && t.source !== "no-match" && t.rating >= 7 && t.vote_count >= 400) good.push({ s, score: t.rating * Math.log10(t.vote_count) });
+  }
+  good.sort((a, b) => b.score - a.score);
+  const top = [];
+  for (const g of good) { if (top.length >= 40) break; const o = offer(g.s, "Highly rated"); if (o) top.push(o); }
+  tiers.push(top);
+  // Spread over the best few of each tier, favouring the earlier tiers.
+  const pool = [];
+  for (const tier of tiers) pool.push(...tier.filter(Boolean).slice(0, pool.length ? 4 : 8));
+  const pick = pool.length ? pool[Math.floor(Math.random() * Math.min(pool.length, 8))] : null;
+  if (!pick) return res.json({ item: null, reason: "none" });
+  const { s, t } = pick;
+  res.json({
+    item: {
+      ...vodTile(actx, mode, s),
+      plot: t?.plot || s.plot || null,
+      runtime: t?.runtime || null,
+      rating: t?.rating || null,
+      backdrop: t?.backdrop_path ? `${TMDB_IMG_BASE}/w780${t.backdrop_path}` : null,
+    },
+    reason: pick.reason,
+  });
 });
 
 // Saves playback position for a movie or series episode so playback can
@@ -9784,6 +10060,7 @@ app.post("/api/progress/:mode(movie|series|disk)/:id", express.json(), (req, res
   }
   // A player is running on this device: no tile preview elsewhere meanwhile.
   previewViewerActivity(ownerKeyOf(req), "progress");
+  if (userState.historyPaused) return res.json({ ok: true, paused: true });
   const key = `${mode}:${id}`;
   const validDur = Number.isFinite(duration) && duration > 0 ? duration : null;
   const finished = validDur != null && (position >= validDur - 30 || position >= validDur * 0.95);
@@ -9922,17 +10199,20 @@ app.put("/api/user-state", express.json({ limit: "256kb" }), (req, res) => {
   if (b.seenSnooze && typeof b.seenSnooze === "object") {
     userState.seenSnooze = pickModeObjects(b.seenSnooze, userState.seenSnooze);
   }
-  if (b.recents && typeof b.recents === "object") {
+  // History paused: what is played stays out of recents / watched / the series pointer.
+  const paused = userState.historyPaused === true;
+  if (!paused && b.recents && typeof b.recents === "object") {
     for (const m of MODE_KEYS) {
       if (Array.isArray(b.recents[m])) {
-        userState.recents[m] = b.recents[m].slice(0, 100);
+        userState.recents[m] = historyLib.filterRecentsTombstoned(b.recents[m], m, userState.watchedTomb).slice(0, 100);
       }
     }
   }
-  if (Array.isArray(b.watched)) {
-    userState.watched = b.watched.slice(0, 50000);
+  if (!paused && Array.isArray(b.watched)) {
+    // Entries the profile removed on purpose (mark as unwatched, clear) stay removed.
+    userState.watched = historyLib.filterTombstoned(b.watched, userState.watchedTomb).slice(0, 50000);
   }
-  if (b.lastEpisode && typeof b.lastEpisode === "object") {
+  if (!paused && b.lastEpisode && typeof b.lastEpisode === "object") {
     // Per show, keep the newer pointer: a stale client snapshot must not revert the
     // server's "next episode" advance (entries without `when` count as oldest).
     const merged = { ...b.lastEpisode };
@@ -14003,6 +14283,9 @@ function tasteSignalFor(state, mode, cap = 40) {
     const n = parseInt(rawId, 10);
     if (Number.isFinite(n)) excludeIds.add(String(n));
   }
+  // "Not interested" titles and whole series marked watched are never picked.
+  for (const h of state.hidden || []) if (h.mode === mode) excludeIds.add(String(h.id));
+  if (mode === "series") for (const sid of Object.keys(state.seriesDone || {})) excludeIds.add(sid);
   const signal = [];
   for (const id of ids) {
     if (signal.length >= cap) break;

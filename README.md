@@ -66,6 +66,7 @@ the features marked "owner only", work only for the owner's panel account.
 | Feature | Notes |
 |---|---|
 | Home rails | Hero, Continue Watching (removable per title), Watch Later, collections, genre rails |
+| Watch history | Per-profile history page, mark watched / unwatched, Not interested, pause, Because you watched, Play something. [HISTORY](docs/HISTORY.md) |
 | Top 10 in your house | The household's own viewing over 30 days; hidden under 5 titles. [TOP10](docs/TOP10.md) |
 | New episodes | Owner only. Badge and rail for followed series, polled every 6 h. [doc](docs/NEW_EPISODES_AND_NOTIFY.md) |
 | Notify me | For TMDB titles the catalog lacks; adult profiles; matching and push are for the owner account. Same doc |
