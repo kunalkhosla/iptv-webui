@@ -11665,7 +11665,7 @@ function recWrite(rec, buf) {
   return true;
 }
 function recStopSource(rec, reason) {
-  if (rec.proc) { try { rec.proc.kill("SIGKILL"); } catch {} }
+  if (rec.proc) { rec.proc.stopped = true; try { rec.proc.kill("SIGKILL"); } catch {} }
   const owner = recOwnerKey(rec);
   const e = streams.get(owner);
   if (e) { for (const k of e.killers) { try { k(reason || "stop"); } catch {} } streams.delete(owner); }
@@ -11765,6 +11765,9 @@ async function recFinish(rec, note, { discard = false } = {}) {
     if (rec.state === "done" && root) {
       try { await buildDiskIndex(ownerAccount, root); } catch (e) { console.warn(`[record] rescan failed: ${e.message}`); }
     }
+  } catch (e) {
+    console.warn(`[record] ${rec.id} finish failed: ${e.message}`);
+    if (rec.state === "finishing") { rec.state = "failed"; rec.note = "could not finish the file"; rec.finishedAt = Date.now(); saveRecordings(true); }
   } finally { rec.finishing = false; }
 }
 
@@ -11852,7 +11855,6 @@ function recStartFetch(rec) {
     "-i", url, "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-f", "mpegts", "pipe:1"];
   const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
   try { require("os").setPriority(proc.pid, 10); } catch {}
-  proc.on("error", (e) => console.warn(`[record] ffmpeg: ${e.message}`));
   rec.proc = proc;
   rec.source = "server";
   rec.pausedReason = null;
@@ -11864,13 +11866,18 @@ function recStartFetch(rec) {
     if (now - lastTouch > 10_000) { lastTouch = now; touchStream(owner); }
   });
   proc.stderr.on("data", (d) => { err = (err + d).slice(-600); });
-  proc.on("exit", (code) => {
+  let gone = false;
+  const onGone = (code) => {
+    if (gone) return;
+    gone = true;
     dropStreamKiller(owner, killer);
     streams.delete(owner);
     if (rec.proc !== proc) return;
     rec.proc = null;
-    rec.source = null;
+    // Stopped on purpose (viewer took over / finish): the new owner of the feed already set the state.
     if (rec.dead) { try { const r = recRoot(); if (r) fs.rmSync(spoolOf(rec, r), { force: true }); } catch {} return; }
+    if (proc.stopped) return;
+    rec.source = null;
     if (rec.state !== "recording") return;
     // Yielded to a viewer / a panel refresh: wait for the gate again. Anything else: a dead feed, retry with backoff.
     if (rec.pausedReason) { rec.state = "waiting"; rec.waitingFor = "viewer"; rec.gaps = (rec.gaps || 0) + 1; saveRecordings(); return; }
@@ -11879,7 +11886,9 @@ function recStartFetch(rec) {
     rec.state = "waiting"; rec.waitingFor = "retry";
     console.warn(`[record] ${rec.id} feed ended (exit ${code}) retry ${rec.failures}: ${redactAllUrls(err.trim().split("\n").pop() || "")}`);
     if (rec.failures > 8) recFinish(rec, "stopped: the channel stopped delivering").catch(() => {});
-  });
+  };
+  proc.on("error", (e) => { console.warn(`[record] ffmpeg: ${e.message}`); onGone(-1); });
+  proc.on("exit", onGone);
   return true;
 }
 
