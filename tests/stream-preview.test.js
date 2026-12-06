@@ -183,7 +183,7 @@ test("server wiring: preview never counts as a viewer and anything real stops it
   assert.match(src, /const previewGone = req\.params\.mode === "disk" \? stopPreviews\("play disk"\)\n\s*: previewViewerActivity\(ownerKeyOf\(req\), req\.params\.mode === "live" \? "play-live" : "play-vod"\);\n(\s*\/\/.*\n)*\s*playPreviewWaits\+\+;\n\s*try \{\n\s*if \(previewGone\) await previewGone;\n(\s*\/\/.*\n)*\s*for \(let i = 0; i < 50 && req\.params\.mode !== "disk" && previewRecentlyKilled\(\);/);
   // Track probes never open a connection while a preview holds (or may still hold) it.
   assert.match(src, /if \(streamingRecently\(actx\) \|\| previewHoldsProvider\(\)\) return \{ audioTracks: \[\], busy: true \};/);
-  assert.ok(src.indexOf("const previewGone = previewViewerActivity") < src.indexOf("const direct = streamUrl(req.params.mode, req.params.id, req.params.ext);"));
+  assert.ok(src.indexOf("const previewGone = previewViewerActivity") < src.indexOf("const direct = streamUrl(req.params.mode, req.params.id, streamExt);"));
   // Any real admission stops a preview; previews never count against the cap.
   assert.match(src, /if \(!diskDlSchedule\.isYieldingOwner\(owner\)\) stopPreviews\(`admit \$\{mode\}`\);/);
   assert.match(src, /!v\.displaced && !v\.preview\) sameAccount\.push/);
