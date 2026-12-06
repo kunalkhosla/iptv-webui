@@ -115,6 +115,7 @@ test("recentCompleted: finished or mostly watched only", () => {
   H.logPlay(st, { mode: "movie", id: "1", now: 10 });
   H.logPlay(st, { mode: "movie", id: "2", now: 20 });
   H.logPlay(st, { mode: "movie", id: "3", now: 30 });
+  st.watched = ["movie:1"]; // finished (the progress route marks it)
   st.progress["movie:2"] = { p: 600, d: 6000, t: 20 }; // 10%: abandoned
   st.progress["movie:3"] = { p: 5000, d: 6000, t: 30 }; // 83%
   assert.deepEqual(H.recentCompleted(st, "movie"), [3, 1]);
@@ -143,4 +144,20 @@ test("a paused profile records nothing from play-event, progress or PUT", () => 
   assert.match(SERVER, /userState\.historyPaused && mode !== "live"\) return res\.json\(\{ ok: true, paused: true/);
   assert.match(SERVER, /if \(userState\.historyPaused\) return res\.json\(\{ ok: true, paused: true \}\)/);
   assert.match(SERVER, /const paused = userState\.historyPaused === true;/);
+});
+
+test("a barely started logged movie is not a Because-you-watched seed", () => {
+  const st = fresh();
+  H.logPlay(st, { mode: "movie", id: "4", now: 5 });
+  assert.deepEqual(H.recentCompleted(st, "movie"), []);
+});
+test("clearAll leaves disk marks alone and the recents tombstone clears on a new play", () => {
+  const st = fresh();
+  st.watched = ["disk:5", "movie:1", "7"]; st.recents.series = [9];
+  H.clearAll(st, 3);
+  assert.deepEqual(st.watched, ["disk:5"]);
+  assert.equal("disk:5" in st.watchedTomb, false);
+  assert.deepEqual(H.filterRecentsTombstoned([9, 10], "series", st.watchedTomb), [10]);
+  H.clearRecentTomb(st, "series", 9);
+  assert.deepEqual(H.filterRecentsTombstoned([9], "series", st.watchedTomb), [9]);
 });

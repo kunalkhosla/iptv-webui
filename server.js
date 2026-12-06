@@ -9741,7 +9741,8 @@ app.post("/api/play-event/:mode(live|movie|series|disk)/:id", express.json(), (r
     const sid = mode === "series" ? (b.seriesId ?? historyLib.episodeToSeries(userState).get(String(id)) ?? null) : null;
     historyLib.logPlay(userState, { mode, id, sid, season: b.season, episode: b.episode });
     historyLib.clearTombstones(userState, mode, id);
-    if (sid != null) delete userState.seriesDone[String(sid)];
+    if (sid != null) { delete userState.seriesDone[String(sid)]; historyLib.clearRecentTomb(userState, "series", sid); }
+    historyLib.clearRecentTomb(userState, mode, id);
     scheduleUserStateSave();
   }
   const lp = getLastPlayedFor(currentAccount());
@@ -9783,7 +9784,9 @@ app.get("/api/history", (req, res) => {
 // Forget one title (its plays, position, Continue Watching entry, watched marks).
 app.delete("/api/history/:mode(movie|series)/:id(\\d{1,17})", async (req, res) => {
   const st = getProfileState(req.profileId);
-  const extra = req.params.mode === "series" ? ((await seriesEpisodeIds(req.params.id, currentAccount()).catch(() => null)) || []).map((e) => e.id) : [];
+  const all = req.params.mode === "series" ? await seriesEpisodeIds(req.params.id, currentAccount()).catch(() => null) : [];
+  if (!all && st.seriesDone[String(req.params.id)]) return res.status(503).json({ error: "info_unavailable" });
+  const extra = (all || []).map((e) => e.id);
   historyLib.removeTitle(st, req.params.mode, req.params.id, Date.now(), extra);
   if (st.seenSnooze?.[req.params.mode]) delete st.seenSnooze[req.params.mode][req.params.id];
   scheduleUserStateSave();
@@ -9844,6 +9847,7 @@ app.post("/api/history/watched", express.json(), async (req, res, next) => {
       if (watched) {
         delete st.progress[`movie:${id}`];
         historyLib.markWatched(st, "movie", [id], now);
+        historyLib.clearRecentTomb(st, "movie", id);
         if (!paused) historyLib.logPlay(st, { mode, id, now });
       } else {
         historyLib.removeTitle(st, "movie", id, now);
@@ -9854,8 +9858,12 @@ app.post("/api/history/watched", express.json(), async (req, res, next) => {
     }
     // Series
     if (!watched && episodeId === undefined && season === undefined) {
-      const extra = ((await seriesEpisodeIds(id, actx).catch(() => null)) || []).map((e) => e.id);
-      historyLib.removeTitle(st, "series", id, now, extra);
+      const all = await seriesEpisodeIds(id, actx).catch(() => null);
+      if (!all && (st.seriesDone[String(id)] || Object.keys(st.lastEpisode || {}).length || st.playLog.length)) {
+        // Episode ids unknown: marks made by "mark series watched" could stay behind.
+        if (st.seriesDone[String(id)]) return res.status(503).json({ error: "info_unavailable" });
+      }
+      historyLib.removeTitle(st, "series", id, now, (all || []).map((e) => e.id));
       if (st.seenSnooze?.series) delete st.seenSnooze.series[String(id)];
       scheduleUserStateSave();
       return res.json({ ok: true, count: 0 });
@@ -9874,6 +9882,7 @@ app.post("/api/history/watched", express.json(), async (req, res, next) => {
     const sidKey = String(Number(id));
     if (watched) {
       historyLib.markWatched(st, "series", ids, now);
+      historyLib.clearRecentTomb(st, "series", id);
       for (const e of ids) delete st.progress[`series:${e}`];
       const last = eps[eps.length - 1];
       if (!paused) {
@@ -10064,6 +10073,7 @@ app.post("/api/progress/:mode(movie|series|disk)/:id", express.json(), (req, res
   const key = `${mode}:${id}`;
   const validDur = Number.isFinite(duration) && duration > 0 ? duration : null;
   const finished = validDur != null && (position >= validDur - 30 || position >= validDur * 0.95);
+  if (finished && mode === "movie") { historyLib.markWatched(userState, "movie", [id]); historyLib.clearRecentTomb(userState, "movie", id); }
   if (position < 30 || finished) {
     delete userState.progress[key];
   } else {
