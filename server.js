@@ -11960,15 +11960,39 @@ const recHandoffToken = (id) => crypto.createHmac("sha256", PROXY_SECRET).update
 function recBindHandoff(req, mode, id) {
   const vt = typeof req.query.vt === "string" ? req.query.vt : "";
   if (!/^[0-9a-f]{16}$/.test(vt) || mode !== "live") return;
+  // The token names one recording; every pending recording of the channel shares the same viewer.
+  const valid = [...recs.values()].some((rec) => !rec.dead && rec.handoffUntil && String(rec.stream_id) === String(id) && recLib.isActive(rec)
+    && crypto.timingSafeEqual(Buffer.from(vt), Buffer.from(recHandoffToken(rec.id))));
+  if (!valid) return;
   for (const rec of recs.values()) {
     if (rec.dead || !rec.handoffUntil || String(rec.stream_id) !== String(id) || !recLib.isActive(rec)) continue;
-    const want = recHandoffToken(rec.id);
-    if (vt.length !== want.length || !crypto.timingSafeEqual(Buffer.from(vt), Buffer.from(want))) continue;
     rec.handoffUntil = null;
-    saveRecordings();
     console.log(`[record] ${rec.id} viewer handed over on live:${id}`);
-    recordTick().catch(() => {}); // start the tee now, not up to a tick later
   }
+  saveRecordings();
+  recordTick().catch(() => {}); // start the tee now, not up to a tick later
+}
+// A live play request while any recording is active: the player must not open the panel URL, because the
+// recorder's connection (now or later) and a player the server cannot see would be two. It gets the server's own
+// stream instead (so the server sees the viewer and the recorder yields or tees). With a recording of THIS channel
+// the stream URL carries its token and the recorder's server source stays shut until the player attaches.
+// Returns null (nothing active: play the panel URL as always) or { token } (token null = other channels only).
+function recPlayGate(channelId) {
+  const now = Date.now();
+  let any = false, token = null;
+  for (const rec of recs.values()) {
+    if (rec.dead || !recLib.isActive(rec)) continue;
+    any = true;
+    if (String(rec.stream_id) !== String(channelId)) continue;
+    if (rec.proc) recStopSource(rec, "viewer"); // the play request preempts the recorder's own connection
+    if (rec.source === "viewer") { token = token || recHandoffToken(rec.id); continue; } // already fed by a server-side player
+    token = token || recHandoffToken(rec.id);
+    if (!rec.handoffUntil && rec.state !== "finishing" && (rec.state !== "scheduled" || recLib.startAtMs(rec, recSettings()) <= now)) {
+      rec.handoffUntil = now + REC_HANDOFF_MS; if (rec.state === "recording") rec.state = "waiting"; rec.waitingFor = "switch";
+      saveRecordings();
+    }
+  }
+  return any ? { token } : null;
 }
 
 function recWrite(rec, buf) {
@@ -12372,7 +12396,10 @@ app.post("/api/recordings", express.json({ limit: "4kb" }), (req, res) => {
     && (mode === "now" ? (r.state === "recording" || r.state === "waiting" || !r.start_ts) : r.start_ts === start_ts));
   if (dup) {
     // Already recording it; a pending hand-over keeps its window (the token is the same).
-    if (handoff && !dup.proc && dup.source !== "viewer" && !dup.handoffUntil) dup.handoffUntil = nowMs + REC_HANDOFF_MS; // shut the server source until the player is on the proxied stream
+    if (handoff && dup.source !== "viewer" && !dup.handoffUntil) { // shut the server source until the player is on the proxied stream
+      if (dup.proc) recStopSource(dup, "viewer");
+      dup.handoffUntil = nowMs + REC_HANDOFF_MS; if (dup.state === "recording") dup.state = "waiting"; dup.waitingFor = "switch";
+    }
     return res.json({ ok: true, id: dup.id, existing: true, ...(handoff ? { handoff: { token: recHandoffToken(dup.id), pending: !!dup.handoffUntil, expires_s: Math.round(REC_HANDOFF_MS / 1000) } } : {}), ...recordingsPayload(req.profileId) });
   }
   const rec = {
@@ -19266,11 +19293,15 @@ app.get("/api/stream/:mode(live|movie|series|disk)/:id.:ext", async (req, res) =
     }
     zapLog(200);
   }
-  const primaryUrl = forceTranscode ? transcodeUrl : direct;
+  // A recording is active: never hand out the panel URL (see recPlayGate).
+  const recGate = req.params.mode === "live" && req.params.ext === "m3u8" ? recPlayGate(req.params.id) : null;
+  const directOut = recGate ? `${signProxyUrl(direct)}${recGate.token ? `&vt=${recGate.token}` : ""}` : direct;
+  const transcodeOut = recGate?.token ? `${transcodeUrl}&vt=${recGate.token}` : transcodeUrl;
+  const primaryUrl = forceTranscode ? transcodeOut : directOut;
   res.json({
-    direct,
+    direct: directOut,
     proxy: signProxyUrl(direct),
-    transcode: transcodeUrl,
+    transcode: transcodeOut,
     download: `/api/download/${req.params.mode}/${req.params.id}.mp4?s=${downloadSig}`,
     download2: `/api/download/${req.params.mode}/${req.params.id}.mp4?s=${downloadSig}&v=2`,
     url: primaryUrl,

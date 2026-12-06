@@ -55,6 +55,14 @@ request just created is the viewer, the tee copies its segments, and from then o
 player stays on the server's stream until the user leaves; a retry or re-resolve keeps `vt` and never reopens the
 panel URL. Not attached in time: the new recording fails with "the player did not switch to the recording stream"
 (an existing recording just carries on by its own rules). A zap on the TV drops the token (new channel = direct again).
+**While any recording is active**, `GET /api/stream/live/<id>.m3u8` never hands out the panel URL: `direct` (and
+`transcode`) become the server's own stream (`/api/proxy?...&vt=<token of that channel's recording>`), so the server
+always sees the viewer and the recorder yields to it, or copies it. A play request of a recorded channel also stops
+the recorder's own ffmpeg and shuts its server source until the player attaches (same window). With recordings only
+on other channels `direct` is the proxy URL without a token (the recording waits for that viewer).
+Not covered: a player already on the direct panel stream on a device that did not start the recording (the server
+cannot see it).
+
 `handoff: true` while the caller IS visibly watching (the web client) is the plain `now`; `now` without `handoff`
 from a client the server cannot see watching is `409 not_watching`. The same `handoff` flag on an existing
 recording of that channel returns its token (`pending: false` when it is already attached).
@@ -102,9 +110,10 @@ yields like a download.
   recorder ffmpeg; never more than one source open at a time). A real provider may keep the closed direct
   connection counted for a moment after the app closes it; the app waits ~0.7 s before the server's first request,
   the server adds no delay of its own.
-- A direct-playing viewer on ANOTHER device is invisible to the recorder's server source (it only sees the
-  server's stream entries and the 2-minute activity grace); a programme / scheduled recording could open the
-  recorder's connection while someone watches the same or another channel direct. Pre-existing, not fixed here.
+- A viewer already playing DIRECT on another device when a recording is created there (programme / scheduled, or
+  another device's Record) is invisible to the recorder's server source (it only sees the server's stream entries and
+  the 2-minute activity grace), so it can open the recorder's connection next to that player. Only plays that start
+  while a recording is active are routed through the server.
 
 
 Tested only against a fake panel (`/tmp` fake: HLS live, `max_connections=1` accounting by request source).
