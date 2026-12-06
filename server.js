@@ -13586,12 +13586,14 @@ app.get("/api/subtitles/:mode(movie|series|disk)/:id(\\d{1,17})", async (req, re
     res.json(list);
   } catch (e) { next(e); }
 });
+const ORIG_LANG_NORM = { cn: "zh", nb: "no", sh: "sr", iw: "he" };
 const ISO3_TO_2 = { eng: "en", hin: "hi", heb: "he", spa: "es", fra: "fr", fre: "fr", deu: "de", ger: "de", ita: "it", por: "pt", rus: "ru", jpn: "ja", kor: "ko", zho: "zh", chi: "zh", tam: "ta", tel: "te", ara: "ar", urd: "ur", pan: "pa", tur: "tr", fas: "fa", per: "fa" };
 // What the subtitle ranking needs beyond the TMDB id: whether the listing is a
 // dub (audio language differs from the title's original), and the runtime.
 function subtitleHints({ audioLang, entry, runtimeSecs }) {
-  const orig = entry && entry.original_language || null;
-  return { dubbed: !!(audioLang && orig && audioLang !== orig), runtimeSecs: runtimeSecs > 0 ? runtimeSecs : null };
+  const orig = entry && entry.original_language ? (ORIG_LANG_NORM[entry.original_language] || entry.original_language) : null;
+  const known = new Set(Object.values(ISO3_TO_2).concat(["no", "sr"]));
+  return { dubbed: !!(audioLang && orig && known.has(audioLang) && known.has(orig) && audioLang !== orig), runtimeSecs: runtimeSecs > 0 ? runtimeSecs : null };
 }
 // -> { c, entry, hints } or null (no such title / no TMDB match / not allowed).
 async function resolveSubtitleReq(req) {
@@ -13601,8 +13603,12 @@ async function resolveSubtitleReq(req) {
     const entry = await diskSubtitleTmdb(ref);
     const c = diskSubtitleCtx(ref, entry);
     if (!c) return null;
-    const m = getIndexesFor(req.account || currentAccount()).disk?.meta?.get(Number(req.params.id));
-    const audioLang = ISO3_TO_2[String(m?.audioTracks?.[0]?.lang || "").toLowerCase()] || null;
+    const dmeta = getIndexesFor(req.account || currentAccount()).disk?.meta;
+    let m = dmeta?.get(Number(req.params.id));
+    // A series-group id + season/episode: use that episode's own file for hints.
+    if (m?.isSeriesGroup) { const ep = m.episodes?.find((e) => e.season === c.season && e.episodeNum === c.episode); m = ep ? dmeta.get(Number(ep.id)) : null; }
+    const tr = m?.audioTracks?.find((t) => t.default) || m?.audioTracks?.[0];
+    const audioLang = ISO3_TO_2[String(tr?.lang || "").toLowerCase()] || null;
     return { c, entry, hints: subtitleHints({ audioLang, entry, runtimeSecs: m && !m.isSeriesGroup ? m.durationSecs : null }) };
   }
   if (!/^\d{1,12}$/.test(req.params.id)) return null;

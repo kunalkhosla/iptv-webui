@@ -5449,6 +5449,13 @@ async function play(mode, item, label, forceExt, useTranscode, diskSel, audioTra
     state.playing.subtitleTracks = resolved.subtitleTracks || [];
     state.playing.subtitleUrls = resolved.subtitleUrls || [];
     state.playing.serverSubs = resolved.subtitles || [];
+    // Not enriched yet at play time: ask the list route (it resolves TMDB; no OpenSubtitles download).
+    if (!state.playing.serverSubs.length) {
+      const pl = state.playing;
+      fetch(`/api/subtitles/disk/${pl.item.id}`, { credentials: "same-origin" }).then(r => r.ok ? r.json() : []).then(list => {
+        if (state.playing === pl && Array.isArray(list) && list.length) { pl.serverSubs = list; setupDiskTracksUI(); }
+      }).catch(() => {});
+    }
     state.playing.selectedAudio = Number.isFinite(resolved.selectedAudio) ? resolved.selectedAudio : 0;
     // Probed full duration — lets the scrubber show real length AND lets
     // sendProgress save resume position for disk *transcodes* (avi/DTS),
@@ -5920,7 +5927,11 @@ function selectDiskSub(idx) {
 async function tryAnotherDiskSub(lang) {
   const p = state.playing;
   const o = p && (p.serverSubs || []).find(x => x.lang === lang);
-  if (!o) return;
+  if (!o || p.osubBusy) return;
+  p.osubBusy = true;
+  try { await tryAnotherDiskSubInner(p, o, lang); } finally { p.osubBusy = false; }
+}
+async function tryAnotherDiskSubInner(p, o, lang) {
   closeDiskTracksMenu();
   toast("Getting another subtitle…", 2000);
   let out = null;
@@ -5944,10 +5955,11 @@ async function selectDiskOnlineSub(lang) {
   const o = p && (p.serverSubs || []).find(x => x.lang === lang);
   if (!o) return;
   closeDiskTracksMenu();
-  let ok = false;
-  try { ok = (await fetch(o.url, { credentials: "same-origin" })).ok; } catch {}
+  let status = 0;
+  try { status = (await fetch(o.url, { credentials: "same-origin" })).status; } catch {}
   if (state.playing !== p) return;
-  if (!ok) {
+  if (status && status !== 200 && status !== 404) { toast(status === 503 ? "Subtitles are busy, try again in a minute" : "Couldn't load subtitles", 3000); return; }
+  if (status !== 200) {
     p.serverSubs = p.serverSubs.filter(x => x.lang !== lang);
     setupDiskTracksUI();
     toast("No subtitles found", 2500);

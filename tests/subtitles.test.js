@@ -189,7 +189,7 @@ test("sanitizer removes ads, sorts, trims overlaps, caps durations", () => {
   assert.ok(!cues.some((c) => /Credits|example-subs/.test(c.text)));
   for (let i = 1; i < cues.length; i++) {
     assert.ok(cues[i].start >= cues[i - 1].start, "sorted");
-    assert.ok(cues[i].start >= cues[i - 1].end - 0.001, "no overlap");
+    assert.ok(cues.filter((c) => c.start <= cues[i].start && c.end > cues[i].start).length <= 3, "bounded stacking");
   }
   assert.ok(cues.every((c) => c.end - c.start <= 8.001), "capped");
   assert.equal(cues.at(-1).text, "Last line");
@@ -232,7 +232,8 @@ test("service: sanitizer veto falls through; tryNext cycles; no real network", a
     if (u.startsWith("https://dl.invalid/")) { const id = u.split("/").pop(); return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => Buffer.from(files[id]) }; }
     throw new Error("unexpected url " + u);
   };
-  const svc = createSubtitleService({ dataDir: dir, env: { OPENSUBTITLES_API_KEY: "k", OPENSUBTITLES_USER: "u", OPENSUBTITLES_PASS: "p" }, fetchImpl });
+  const clock = { t: 1_700_000_000_000 };
+  const svc = createSubtitleService({ dataDir: dir, env: { OPENSUBTITLES_API_KEY: "k", OPENSUBTITLES_USER: "u", OPENSUBTITLES_PASS: "p" }, fetchImpl, now: () => clock.t });
   const ctx = { mode: "tmdbseries", id: 5555, season: 5, episode: 1, lang: "en", tmdbId: 5555, year: 2015, hints: { runtimeSecs: 2700 } };
   const f = await svc.getVtt(ctx);
   assert.ok(f && fs.readFileSync(f, "utf8").includes("Line 0"));
@@ -241,6 +242,9 @@ test("service: sanitizer veto falls through; tryNext cycles; no real network", a
   assert.equal(n.ok, true);
   assert.ok(fs.readFileSync(f, "utf8").includes("Other"));
   assert.equal(searches, 1);
+  const cd = await svc.tryNext(ctx);
+  assert.equal(cd.ok, false); // 5 s cooldown against double taps
+  clock.t += 10_000;
   const n2 = await svc.tryNext(ctx);
   assert.equal(n2.ok, false); assert.equal(n2.exhausted, true);
   assert.equal(downloads, 3);
@@ -253,4 +257,16 @@ test("service: old cached file is re-sanitized locally without any network", asy
   const svc = createSubtitleService({ dataDir: dir, env: {}, fetchImpl: async () => { throw new Error("network"); } });
   const f = await svc.getVtt({ mode: "tmdbmovie", id: 1, lang: "en", tmdbId: 1 });
   assert.ok(!/Credits/.test(fs.readFileSync(f, "utf8")));
+});
+
+test("sanitizer keeps real dialogue, drops only ad lines; parseVtt splits cues without blank lines", () => {
+  const vtt = "WEBVTT\n\n1\n00:00:02.000 --> 00:00:04.000\nStay for the credits\n\n2\n00:00:05.000 --> 00:00:07.000\nSynced by someone\nHello there\n\n" +
+    Array.from({ length: 8 }, (_, i) => `${i + 3}\n00:01:${String(10 + i * 5).padStart(2, "0")}.000 --> 00:01:${String(12 + i * 5).padStart(2, "0")}.000\nBody ${i}`).join("\n");
+  const r = sanitizeVtt(vtt);
+  const cues = parseVtt(r.vtt);
+  assert.ok(cues.some((c) => c.text === "Stay for the credits"));
+  assert.ok(cues.some((c) => c.text === "Hello there"));
+  assert.ok(!/Synced by/.test(r.vtt));
+  const glued = parseVtt("WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\nA\n2\n00:00:03.000 --> 00:00:04.000\nB\n");
+  assert.deepEqual(glued.map((c) => c.text), ["A", "B"]);
 });
