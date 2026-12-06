@@ -5258,6 +5258,7 @@ app.get("/api/proxy", async (req, res, _next) => {
   if (parsed2) {
     const ad = admitStream(owner, parsed2.mode, parsed2.id, killer, currentAccountKey());
     if (!ad.ok) return sendDisplaced(res);
+    if (req.query.vt) recBindHandoff(req, parsed2.mode, parsed2.id);
   } else {
     if (!touchStream(owner)) return sendDisplaced(res);
   }
@@ -5406,6 +5407,7 @@ app.get("/api/transcode/:mode(live|movie|series|disk)/:id/index.m3u8", async (re
   };
   const ad = admitStream(owner, req.params.mode, req.params.id, killer, currentAccountKey());
   if (!ad.ok) return sendDisplaced(res);
+  if (req.query.vt && !cs) recBindHandoff(req, req.params.mode, req.params.id);
   try {
     const t = await startOrTouchTranscoder(req.params.mode, req.params.id, quality, offsetSecs, audio, diskSel, audioTrack, autoPick, catchup);
     tRef = t;
@@ -11947,6 +11949,28 @@ function recordingsAllowed(profileId) {
 const recOwnerKey = (rec) => `record:${rec.id}`;
 const isRecordOwner = (o) => typeof o === "string" && o.startsWith("record:");
 
+// Viewer hand-over (apps play live DIRECT from the panel, so the server sees no viewer):
+// "Record from now" with handoff:true creates the recording WITHOUT any provider request and
+// hands back a token. The app closes its direct connection, then opens the proxied stream with
+// `&vt=<token>` on the manifest URL (proxy or transcode); that request binds the recording to the
+// player's stream. Until it does (REC_HANDOFF_MS) the server source stays shut.
+const REC_HANDOFF_MS = Math.max(5000, parseInt(process.env.RECORD_HANDOFF_MS || "30000", 10) || 30000);
+const recHandoffToken = (id) => crypto.createHmac("sha256", PROXY_SECRET).update(`rec-handoff:${id}`).digest("hex").slice(0, 16);
+// A manifest request carrying a valid token for a pending recording of this channel: the caller IS the viewer.
+function recBindHandoff(req, mode, id) {
+  const vt = typeof req.query.vt === "string" ? req.query.vt : "";
+  if (!vt || mode !== "live") return;
+  for (const rec of recs.values()) {
+    if (rec.dead || !rec.handoffUntil || String(rec.stream_id) !== String(id) || !recLib.isActive(rec)) continue;
+    const want = recHandoffToken(rec.id);
+    if (vt.length !== want.length || !crypto.timingSafeEqual(Buffer.from(vt), Buffer.from(want))) continue;
+    rec.handoffUntil = null;
+    rec.viewerBoundAt = Date.now();
+    saveRecordings();
+    console.log(`[record] ${rec.id} viewer handed over on live:${id}`);
+  }
+}
+
 function recWrite(rec, buf) {
   if (rec.dead || rec.state !== "recording" || !buf.length) return false;
   const root = recRoot();
@@ -12225,6 +12249,18 @@ async function recordTick() {
         if (now - v.lastSeen > 45_000) continue;
         if (v.mode === "live" && String(v.id) === id) viewerOnChannel = true; else otherViewer = true;
       }
+      // A viewer hand-over in progress: the player is closing its direct connection and opening the
+      // proxied stream. Nothing may touch the provider meanwhile; if it never arrives the recording is dropped.
+      if (rec.handoffUntil) {
+        if (now > rec.handoffUntil) {
+          rec.handoffUntil = null;
+          if (rec.handoffNew && !rec.startedAt) { rec.state = "failed"; rec.note = "the player did not switch to the recording stream"; rec.finishedAt = now; saveRecordings(); continue; }
+          rec.waitingFor = "grace"; saveRecordings(); // an existing recording carries on by its own rules
+        } else {
+          if (rec.waitingFor !== "switch") { rec.waitingFor = "switch"; saveRecordings(); }
+          continue;
+        }
+      }
       const gate = recFetchGate(rec);
       const d = recLib.decideSource({
         now, rec, settings, viewerOnChannel, otherViewer: otherViewer || (gate.holder === "viewer" && !viewerOnChannel),
@@ -12326,13 +12362,19 @@ app.post("/api/recordings", express.json({ limit: "4kb" }), (req, res) => {
   if (start_ts && start_ts * 1000 > nowMs + 14 * 86400e3) return res.status(400).json({ error: "too far ahead" });
   const watching = [...streams.entries()].some(([k, v]) => !v.displaced && !v.preview && !diskDlSchedule.isBackgroundOwner(k)
     && v.mode === "live" && String(v.id) === String(s.id) && k === ownerKeyOf(req) && nowMs - v.lastSeen < 45_000);
-  if (mode === "now" && !watching) return res.status(409).json({ error: "not_watching", message: "Start watching this channel to record it" });
+  // An app on the direct panel stream is invisible here: it asks for a hand-over instead (see recBindHandoff).
+  const handoff = mode === "now" && !watching && b.handoff === true;
+  if (mode === "now" && !watching && !handoff) return res.status(409).json({ error: "not_watching", message: "The player isn't on the server's stream for this channel" });
   const root = recRoot();
   const ok = recLib.canCreate({ freeBytes: diskDownloadFreeBytes(root), usedBytes: recUsedBytes(), settings: recSettings(), activeCount: recActiveCount() });
   if (!ok.ok) return res.status(409).json({ error: ok.error, message: ok.message });
   const dup = [...recs.values()].find((r) => recLib.isActive(r) && String(r.stream_id) === String(s.id)
     && (mode === "now" ? (r.state === "recording" || r.state === "waiting" || !r.start_ts) : r.start_ts === start_ts));
-  if (dup) return res.json({ ok: true, id: dup.id, existing: true, ...recordingsPayload(req.profileId) });
+  if (dup) {
+    // Already recording it; a pending hand-over keeps its window (the token is the same).
+    if (handoff && !dup.proc && dup.source !== "viewer" && !dup.handoffUntil) dup.handoffUntil = nowMs + REC_HANDOFF_MS; // shut the server source until the player is on the proxied stream
+    return res.json({ ok: true, id: dup.id, existing: true, ...(handoff ? { handoff: { token: recHandoffToken(dup.id), pending: !!dup.handoffUntil, expires_s: Math.round(REC_HANDOFF_MS / 1000) } } : {}), ...recordingsPayload(req.profileId) });
+  }
   const rec = {
     id: crypto.randomUUID(), stream_id: s.id, channel: liveChannelLabel(s.name), icon: s.icon || null,
     title: String(unlabelTitle(b.title) || liveChannelLabel(s.name)).replace(/[\u0000-\u001f<>]/g, " ").trim().slice(0, 120) || "Recording",
@@ -12340,11 +12382,12 @@ app.post("/api/recordings", express.json({ limit: "4kb" }), (req, res) => {
   };
   // "Now" starts right away; a programme already under way starts right away too.
   if (mode === "now" || !start_ts || recLib.startAtMs(rec, recSettings()) <= nowMs) rec.waitingFor = "grace";
+  if (handoff) { rec.handoffUntil = nowMs + REC_HANDOFF_MS; rec.handoffNew = true; rec.waitingFor = "switch"; }
   recs.set(rec.id, rec);
   saveRecordings(true);
   console.log(`[record] ${rec.id} created ${mode} live:${s.id} ${start_ts ? `${new Date(start_ts * 1000).toISOString()}..${new Date(stop_ts * 1000).toISOString()}` : "open-ended"}`);
   recordTick().catch(() => {});
-  res.json({ ok: true, id: rec.id, ...recordingsPayload(req.profileId) });
+  res.json({ ok: true, id: rec.id, ...(handoff ? { handoff: { token: recHandoffToken(rec.id), pending: true, expires_s: Math.round(REC_HANDOFF_MS / 1000) } } : {}), ...recordingsPayload(req.profileId) });
 });
 // Stop and keep what was recorded.
 app.post("/api/recordings/:id/stop", (req, res) => {

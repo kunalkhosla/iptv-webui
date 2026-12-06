@@ -20,6 +20,10 @@ source at a time, and **never opens a second provider connection**:
 | `server` | nobody is watching (no viewer for `DISK_DOWNLOAD_RESUME_GRACE_MS`, default 2 min, no catalog / EPG refresh in flight, no phone download) | the recorder's own `ffmpeg -c copy` under the synthetic owner `record:<id>`, the same slot and gate as Save to Disk |
 | none (`waiting`) | a viewer is on another channel, the grace is running, or the slot is busy | nothing is opened |
 
+- **Apps play live DIRECT from the panel** (`StreamUrls.direct`), so the server sees no viewer for them and they
+  carry no session cookie on media requests (their stream owner is `ip:<ip>:<ua hash>`, never the cookie's
+  `s:<cookie>`). "Record from now" in the app's live player therefore does a **hand-over** (below) instead of a
+  `viewer` check by identity.
 - A **viewer who starts that channel** while the server source runs: the play request preempts the recorder
   synchronously (its ffmpeg is killed before the viewer's first upstream request), then the recording attaches
   to the viewer's segments. Measured on the fake panel: the recorder's last request ~3 s before the viewer's first.
@@ -32,6 +36,28 @@ source at a time, and **never opens a second provider connection**:
 - A Save-to-Disk job holding the connection is preempted by a recording (the job resumes by Range afterwards);
   a phone download takes the slot from a recording (a person is waiting).
 - A restart turns `recording` into `waiting`; the spool is appended to, never restarted.
+
+## Viewer hand-over (apps on the direct panel stream)
+
+`POST /api/recordings { mode: "now", handoff: true }` from a client the server cannot see watching (no stream entry
+under its cookie owner) creates the recording **without any provider request** and answers
+`handoff: { token, pending: true, expires_s }`. The recording stays shut (`waiting_for: "switch"`: no server
+source, no ffmpeg) until the player attaches, for `RECORD_HANDOFF_MS` (default 30 s). The app then:
+
+1. shows "Switching to recording…" and stops ExoPlayer (the panel connection closes), waits ~0.7 s;
+2. opens the server's stream of the same channel (`proxy` URL, or `transcode` when it plays through the
+   transcoder) with `&vt=<token>` on the manifest URL, cookie-less as always.
+
+The manifest request (`/api/proxy`, `/api/transcode/live/<id>/index.m3u8`) carrying a valid token for that channel
+(HMAC of the recording id; checked after admission) binds the recording to that player: the stream entry the
+request just created is the viewer, the tee copies its segments, and from then on the normal viewer rules apply
+(leave / switch channel: the feed ends, the recording waits, the server source continues after the grace). The
+player stays on the server's stream until the user leaves; a retry or re-resolve keeps `vt` and never reopens the
+panel URL. Not attached in time: the new recording fails with "the player did not switch to the recording stream"
+(an existing recording just carries on by its own rules). A zap on the TV drops the token (new channel = direct again).
+`handoff: true` while the caller IS visibly watching (the web client) is the plain `now`; `now` without `handoff`
+from a client the server cannot see watching is `409 not_watching`. The same `handoff` flag on an existing
+recording of that channel returns its token (`pending: false` when it is already attached).
 
 ## Safety
 
@@ -52,7 +78,7 @@ source at a time, and **never opens a second provider connection**:
 | Route | |
 |---|---|
 | `GET /api/recordings` | `{ available, settings, free_gb, used_gb, recordings: [rec] }` (newest first) |
-| `POST /api/recordings` | `{ stream_id, mode: "now"\|"programme", title?, start_ts?, stop_ts? }` (seconds). `now`: the caller must be watching that channel (`409 not_watching`); `programme`: needs times, future = scheduled, already started = from now. Errors: `404 unknown channel`, `403 not_allowed`, `409 disk_low\|quota\|too_many`, `400` |
+| `POST /api/recordings` | `{ stream_id, mode: "now"\|"programme", title?, start_ts?, stop_ts? }` (seconds). `now`: the caller must be watching that channel (`409 not_watching`) or ask for a hand-over (`handoff: true`, above); `programme`: needs times, future = scheduled, already started = from now. Errors: `404 unknown channel`, `403 not_allowed`, `409 disk_low\|quota\|too_many`, `400` |
 | `POST /api/recordings/:id/stop` | stop and keep what was recorded |
 | `DELETE /api/recordings/:id` | stop if running, delete the file and the entry |
 | `PUT /api/recordings/settings` | `{ floorGb?, maxMinutes?, maxGb?, quotaGb?, autoDeleteDays? }` |
@@ -71,6 +97,15 @@ Pure decisions (`lib/recordings.js`, tested in `tests/recordings.test.js`); stor
 yields like a download.
 
 ## Not verified on the real provider
+
+- The app hand-over was tested on the fake panel only (request accounting by source: direct player, server proxy,
+  recorder ffmpeg; never more than one source open at a time). A real provider may keep the closed direct
+  connection counted for a moment after the app closes it; the app waits ~0.7 s before the server's first request,
+  the server adds no delay of its own.
+- A direct-playing viewer on ANOTHER device is invisible to the recorder's server source (it only sees the
+  server's stream entries and the 2-minute activity grace); a programme / scheduled recording could open the
+  recorder's connection while someone watches the same or another channel direct. Pre-existing, not fixed here.
+
 
 Tested only against a fake panel (`/tmp` fake: HLS live, `max_connections=1` accounting by request source).
 Unverified live: that the real provider's HLS segments are MPEG-TS (non-TS segments end a viewer recording with
