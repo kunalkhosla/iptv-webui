@@ -609,6 +609,7 @@ const { pickTrailerKey, selectNewTrailers, backfillCandidates, applyReleaseInfo,
 const { createInfoStore, getInfoStaleIfError, isUsableInfo } = require("./lib/info-cache");
 const audioTracksLib = require("./lib/audio-tracks");
 const notifyMeLib = require("./lib/notify-me");
+const listsLib = require("./lib/lists");
 const matchLib = require("./lib/match-alerts");
 const movieNightLib = require("./lib/movie-night");
 const top10Lib = require("./lib/top10");
@@ -2890,6 +2891,10 @@ function emptyUserState() {
     notifyMe: [],
     // Teams / keywords this profile follows for match alerts (lib/match-alerts.js).
     matchFollows: [],
+    // Named watchlists and the play queue (lib/lists.js, docs/LISTS.md). Server-owned:
+    // changed only through /api/lists and /api/queue, never by PUT /api/user-state.
+    lists: [],
+    queue: [],
   };
 }
 function normalizeSeriesSeen(v) {
@@ -2928,6 +2933,8 @@ function normalizeUserState(d) {
     seriesSeen: normalizeSeriesSeen(d?.seriesSeen),
     notifyMe: notifyMeLib.normalizeList(d?.notifyMe),
     matchFollows: matchLib.normalizeFollows(d?.matchFollows),
+    lists: listsLib.normalizeLists(d?.lists),
+    queue: listsLib.normalizeQueue(d?.queue),
   };
 }
 
@@ -3072,6 +3079,7 @@ function gracefulShutdown(signal) {
   flushUserStateSync();
   flushLiveHealthSync();
   flushRemindersSync();
+  flushSharedListsSync();
   process.exit(0);
 }
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
@@ -7187,7 +7195,7 @@ app.get("/api/bootstrap", async (req, res, next) => {
         // categories-only refresh (?lite=1) and ignores userState.
         if (!req.query.lite) clearPendingListAdds(pid);
         // Server-owned internals stay home; the Notify-me list goes out in its public shape.
-        const { seriesSeen, notifyMe, matchFollows, ...st } = getProfileState(pid);
+        const { seriesSeen, notifyMe, matchFollows, lists, queue, ...st } = getProfileState(pid);
         return { ...st, notifyMe: (notifyMe || []).map(notifyMeLib.publicView) };
       })(),
       // Authoritative chip-filter and kids-cert configuration. Both
@@ -8856,6 +8864,12 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   const favsRail   = userRail("Favorites", "__favs",   userState.favorites?.[mode]);
   if (myListRail) rails.push(myListRail);
   if (favsRail)   rails.push(favsRail);
+  // The profile's own lists marked "show on Home" (docs/LISTS.md), one rail each.
+  for (const l of userState.lists || []) {
+    if (!l.home) continue;
+    const r = userRail(l.name, `__list-${l.id}`, l.items.filter((e) => e.mode === mode).map((e) => e.id));
+    if (r) rails.push(r);
+  }
 
   // Editorial rails — AI-proposed themed rails (weekly, household-level,
   // rebuildEditorialRails). Each pick is re-gated per viewing profile
@@ -12111,6 +12125,266 @@ async function matchAlertsTick() {
 }
 const MATCH_TICK_MS = Math.max(1000, parseInt(process.env.MATCH_TICK_MS || "60000", 10) || 60000);
 setInterval(() => { matchAlertsTick().catch((e) => console.warn(`[match-alerts] ${e.message}`)); }, MATCH_TICK_MS).unref?.();
+
+
+// ── Named lists + play queue (lib/lists.js, docs/LISTS.md) ──────────────────
+// Per profile: user-made lists (state.lists) and the play queue (state.queue).
+// The household shared list lives beside the profiles, per account. Tiles are
+// built on read and gated for the asking profile (kid certs), so a list never
+// outlives what its viewer may see.
+const sharedListsFile = path.join(DATA_DIR, "shared-lists.json");
+const sharedLists = (() => {
+  const out = new Map();
+  try {
+    const d = JSON.parse(fs.readFileSync(sharedListsFile, "utf8"));
+    for (const [uid, v] of Object.entries(d || {})) out.set(uid, listsLib.normalizeShared(v));
+  } catch {}
+  return out;
+})();
+function sharedListFor(userId) {
+  let l = sharedLists.get(userId);
+  if (!l) { l = { items: [] }; sharedLists.set(userId, l); }
+  return l;
+}
+let sharedListsTimer = null;
+function writeSharedListsSync() {
+  try {
+    fs.writeFileSync(sharedListsFile + ".tmp", JSON.stringify(Object.fromEntries(sharedLists)));
+    fs.renameSync(sharedListsFile + ".tmp", sharedListsFile);
+  } catch (e) { console.warn(`save shared-lists failed: ${e.message}`); }
+}
+function scheduleSharedListsSave() {
+  if (sharedListsTimer) return;
+  sharedListsTimer = setTimeout(() => { sharedListsTimer = null; writeSharedListsSync(); }, 500);
+  sharedListsTimer.unref?.();
+}
+function flushSharedListsSync() {
+  if (sharedListsTimer) { clearTimeout(sharedListsTimer); sharedListsTimer = null; }
+  writeSharedListsSync();
+}
+
+// The tile for a stored { mode, id }, or null when the title is gone or this profile may not see it.
+function listTile(actx, blocked, mode, id) {
+  const s = indexes[mode]?.byId?.get(Number(id));
+  if (!s || blocked({ us_cert: vodCert(actx, mode, s) })) return null;
+  return { ...vodTile(actx, mode, s), ...(s.isSeriesGroup ? { isSeriesGroup: true, episodeCount: s.episodeCount || undefined } : {}) };
+}
+function listsCtx(req, res) {
+  if (!req.profileId) { res.status(401).json({ error: "profile required" }); return null; }
+  if (!listsLib.MODES.every((m) => indexes[m]?.ready)) { res.set("Retry-After", "5"); res.status(503).json({ error: "index not ready" }); return null; }
+  return { st: getProfileState(req.profileId), actx: currentAccount(), blocked: makeKidsBlocker(findProfile(req.profileId)) };
+}
+// "shared" is the household list; anything else a list id of this profile.
+function listTarget(req, c, id) {
+  if (id === "shared") {
+    const sh = sharedListFor(req.user.id);
+    return { shared: true, name: "Shared", get items() { return sh.items; }, set items(v) { sh.items = v; } };
+  }
+  return c.st.lists.find((l) => l.id === id) || null;
+}
+function saveListTarget(t) { if (t.shared) scheduleSharedListsSave(); else scheduleUserStateSave(); }
+const listInfo = (c, req, l) => ({
+  id: l.id, name: l.name, home: !!l.home,
+  count: l.items.filter((e) => listTile(c.actx, c.blocked, e.mode, e.id)).length,
+});
+
+app.get("/api/lists", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const c = listsCtx(req, res); if (!c) return;
+  const sh = sharedListFor(req.user.id);
+  res.json({
+    lists: c.st.lists.map((l) => listInfo(c, req, l)),
+    shared: { id: "shared", name: "Shared", count: sh.items.filter((e) => listTile(c.actx, c.blocked, e.mode, e.id)).length },
+    queue: { count: c.st.queue.filter((q) => listTile(c.actx, c.blocked, q.mode, q.id)).length },
+  });
+});
+// Which of this profile's lists hold a title (the add-to-list sheet, tile long-press).
+app.get("/api/lists/for/:mode(movie|series|disk)/:id(\\d{1,17})", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!req.profileId) return res.status(401).json({ error: "profile required" });
+  const st = getProfileState(req.profileId);
+  const id = Number(req.params.id), mode = req.params.mode;
+  const has = (items) => items.some((e) => e.mode === mode && e.id === id);
+  res.json({
+    lists: st.lists.filter((l) => has(l.items)).map((l) => l.id),
+    shared: has(sharedListFor(req.user.id).items),
+    queued: st.queue.some((q) => q.mode === mode && q.id === id),
+  });
+});
+app.get("/api/lists/:id([a-z0-9]{3,12})", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const c = listsCtx(req, res); if (!c) return;
+  const l = listTarget(req, c, req.params.id);
+  if (!l) return res.status(404).json({ error: "not found" });
+  const items = [];
+  for (const e of l.items) {
+    const t = listTile(c.actx, c.blocked, e.mode, e.id);
+    if (t) items.push({ ...t, added_at: e.at || null });
+  }
+  res.json({ id: l.shared ? "shared" : l.id, name: l.name, home: !!l.home, shared: !!l.shared, total: items.length, items });
+});
+app.post("/api/lists", express.json({ limit: "4kb" }), (req, res) => {
+  const c = listsCtx(req, res); if (!c) return;
+  const r = listsLib.createList(c.st.lists, req.body?.name);
+  if (r.error) return res.status(r.error === "name taken" ? 409 : 400).json({ error: r.error });
+  c.st.lists = r.lists;
+  // Optionally the first title, so "New list…" from a title page is one call.
+  if (req.body?.mode != null) {
+    if (!listTile(c.actx, c.blocked, req.body.mode, req.body.id)) return res.status(404).json({ error: "not found" });
+    const a = listsLib.addItem(r.list.items, req.body.mode, req.body.id);
+    if (a.error) return res.status(400).json({ error: a.error });
+    r.list.items = a.items;
+  }
+  scheduleUserStateSave();
+  res.status(201).json(listInfo(c, req, r.list));
+});
+app.put("/api/lists/order", express.json({ limit: "4kb" }), (req, res) => {
+  const c = listsCtx(req, res); if (!c) return;
+  c.st.lists = listsLib.reorderLists(c.st.lists, req.body?.ids);
+  scheduleUserStateSave();
+  res.json({ lists: c.st.lists.map((l) => listInfo(c, req, l)) });
+});
+app.patch("/api/lists/:id([a-z0-9]{3,12})", express.json({ limit: "4kb" }), (req, res) => {
+  const c = listsCtx(req, res); if (!c) return;
+  const r = listsLib.updateList(c.st.lists, req.params.id, { name: req.body?.name, home: req.body?.home });
+  if (r.error) return res.status(r.error === "not found" ? 404 : r.error === "name taken" ? 409 : 400).json({ error: r.error });
+  c.st.lists = r.lists;
+  scheduleUserStateSave();
+  res.json(listInfo(c, req, r.list));
+});
+app.delete("/api/lists/:id([a-z0-9]{3,12})", (req, res) => {
+  if (!req.profileId) return res.status(401).json({ error: "profile required" });
+  const st = getProfileState(req.profileId);
+  if (!st.lists.some((l) => l.id === req.params.id)) return res.status(404).json({ error: "not found" });
+  st.lists = listsLib.deleteList(st.lists, req.params.id);
+  scheduleUserStateSave();
+  res.json({ ok: true });
+});
+app.post("/api/lists/:id([a-z0-9]{3,12})/items", express.json({ limit: "4kb" }), (req, res) => {
+  const c = listsCtx(req, res); if (!c) return;
+  const l = listTarget(req, c, req.params.id);
+  if (!l) return res.status(404).json({ error: "not found" });
+  const { mode, id } = req.body || {};
+  if (!listsLib.MODES.includes(mode) || !Number.isInteger(Number(id))) return res.status(400).json({ error: "bad item" });
+  if (!listTile(c.actx, c.blocked, mode, id)) return res.status(404).json({ error: "not found" });
+  const a = listsLib.addItem(l.items, mode, id);
+  if (a.error) return res.status(a.error === "list full" ? 409 : 400).json({ error: a.error });
+  l.items = a.items;
+  saveListTarget(l);
+  res.json({ ok: true, added: a.added });
+});
+app.delete("/api/lists/:id([a-z0-9]{3,12})/items/:mode(movie|series|disk)/:itemId(\\d{1,17})", (req, res) => {
+  if (!req.profileId) return res.status(401).json({ error: "profile required" });
+  const c = { st: getProfileState(req.profileId) };
+  const l = listTarget(req, c, req.params.id);
+  if (!l) return res.status(404).json({ error: "not found" });
+  l.items = listsLib.removeItem(l.items, req.params.mode, req.params.itemId);
+  saveListTarget(l);
+  res.json({ ok: true });
+});
+app.put("/api/lists/:id([a-z0-9]{3,12})/order", express.json({ limit: "64kb" }), (req, res) => {
+  if (!req.profileId) return res.status(401).json({ error: "profile required" });
+  const c = { st: getProfileState(req.profileId) };
+  const l = listTarget(req, c, req.params.id);
+  if (!l) return res.status(404).json({ error: "not found" });
+  l.items = listsLib.reorderItems(l.items, req.body?.keys);
+  saveListTarget(l);
+  res.json({ ok: true });
+});
+// Who a title can be sent to: the household list and the other profiles of this login.
+// A PIN-locked adult profile is offered only to a parent unlock (docs/LISTS.md).
+function sendTargets(req) {
+  return profiles.profiles
+    .filter((p) => p.ownerUserId === req.user.id && p.id !== req.profileId)
+    .map((p) => ({ id: p.id, nick: p.nick, avatar: normalizeAvatar(p.avatar), kid: !!p.kidsBirthYear, locked: needsPin(p) && !req.parentUnlocked }));
+}
+app.get("/api/lists/send-targets", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!req.profileId) return res.status(401).json({ error: "profile required" });
+  res.json({ shared: true, profiles: sendTargets(req).filter((p) => !p.locked) });
+});
+app.post("/api/lists/send", express.json({ limit: "4kb" }), (req, res) => {
+  const c = listsCtx(req, res); if (!c) return;
+  const { mode, id, to } = req.body || {};
+  if (!listsLib.MODES.includes(mode) || !Number.isInteger(Number(id)) || typeof to !== "string") return res.status(400).json({ error: "bad item" });
+  if (!listTile(c.actx, c.blocked, mode, id)) return res.status(404).json({ error: "not found" });
+  if (to === "household") {
+    const sh = sharedListFor(req.user.id);
+    const a = listsLib.addItem(sh.items, mode, id);
+    if (a.error) return res.status(409).json({ error: a.error });
+    sh.items = a.items;
+    scheduleSharedListsSave();
+    return res.json({ ok: true, added: a.added, to: "household" });
+  }
+  const target = findProfile(to);
+  if (!target || target.ownerUserId !== req.user.id || target.id === req.profileId) return res.status(404).json({ error: "profile not found" });
+  if (needsPin(target) && !req.parentUnlocked) return res.status(403).json({ error: "locked_profile" });
+  // The title must be fine for the profile it lands on, not only for the sender.
+  if (makeKidsBlocker(target)({ us_cert: vodCert(c.actx, mode, indexes[mode].byId.get(Number(id))) })) {
+    return res.status(422).json({ error: "not_suitable", nick: target.nick });
+  }
+  const ts = getProfileState(target.id);
+  const nid = Number(id);
+  const list = (ts.myList[mode] ||= []);
+  const added = !list.some((x) => String(x) === String(nid));
+  if (added) {
+    list.unshift(nid);
+    notePendingListAdd(target.id, "myList", mode, nid);
+    scheduleUserStateSave();
+  }
+  res.json({ ok: true, added, to: target.id, nick: target.nick });
+});
+
+const queueView = (c, q) => {
+  const tile = listTile(c.actx, c.blocked, q.mode, q.id);
+  return tile ? { qid: q.qid, mode: q.mode, id: q.id, season: q.season ?? null, episode: q.episode ?? null, tile } : null;
+};
+app.get("/api/queue", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const c = listsCtx(req, res); if (!c) return;
+  const items = c.st.queue.map((q) => queueView(c, q)).filter(Boolean);
+  res.json({ total: items.length, items });
+});
+app.post("/api/queue", express.json({ limit: "4kb" }), (req, res) => {
+  const c = listsCtx(req, res); if (!c) return;
+  const b = req.body || {};
+  const r = listsLib.enqueue(c.st.queue, b, b.position === "next" ? "next" : "end");
+  if (r.error) return res.status(r.error === "queue full" ? 409 : 400).json({ error: r.error });
+  if (!listTile(c.actx, c.blocked, r.entry.mode, r.entry.id)) return res.status(404).json({ error: "not found" });
+  c.st.queue = r.queue;
+  scheduleUserStateSave();
+  res.status(201).json({ ok: true, qid: r.entry.qid, total: r.queue.length });
+});
+app.put("/api/queue/order", express.json({ limit: "16kb" }), (req, res) => {
+  if (!req.profileId) return res.status(401).json({ error: "profile required" });
+  const st = getProfileState(req.profileId);
+  st.queue = listsLib.reorderQueue(st.queue, req.body?.qids);
+  scheduleUserStateSave();
+  res.json({ ok: true });
+});
+// Take the next playable entry off the queue (called when a title ends). Entries this profile
+// may no longer see are dropped on the way. `{ entry: null }` when nothing is left.
+app.post("/api/queue/advance", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const c = listsCtx(req, res); if (!c) return;
+  const r = listsLib.advance(c.st.queue, (q) => !!listTile(c.actx, c.blocked, q.mode, q.id));
+  c.st.queue = r.queue;
+  scheduleUserStateSave();
+  res.json({ entry: r.entry ? queueView(c, r.entry) : null, remaining: r.queue.length });
+});
+app.delete("/api/queue/:qid([a-z0-9]{3,12})", (req, res) => {
+  if (!req.profileId) return res.status(401).json({ error: "profile required" });
+  const st = getProfileState(req.profileId);
+  st.queue = listsLib.dequeue(st.queue, req.params.qid);
+  scheduleUserStateSave();
+  res.json({ ok: true });
+});
+app.delete("/api/queue", (req, res) => {
+  if (!req.profileId) return res.status(401).json({ error: "profile required" });
+  getProfileState(req.profileId).queue = [];
+  scheduleUserStateSave();
+  res.json({ ok: true });
+});
 
 // ── Movie night picker (docs/MOVIE_NIGHT.md) ────────────────────────────────
 // Three films for whoever is watching. Strictest kid certs of everyone picked
