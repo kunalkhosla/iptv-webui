@@ -9463,7 +9463,13 @@ el.video.addEventListener("ended", () => {
   if (state.playing && state.playing.catchup) { continueCatchup(); return; }
   sendProgress();
   // The play queue goes first, ahead of the next episode (lists.js).
-  if (typeof queueOnEnded === "function" && queueOnEnded()) return;
+  const afterEnd = () => {
+    if (isEpisodePlay(state.playing) && state.playing && state.playing.nextEpisode) {
+      if (KNf.autoplaySetting(state.activeProfile).next) autoAdvanceToNext();
+      else { state.playing._endedUpNext = true; showUpNext(); }
+    }
+  };
+  if (typeof queueOnEnded === "function" && queueOnEnded(afterEnd)) return;
   // Series autoplay: when an episode finishes and there's a next one,
   // advance to it automatically (mirrors the Android TV behavior).
   // Movies / live fall through and just keep the saved progress.

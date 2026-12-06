@@ -85,7 +85,7 @@ function entryLabel(e) {
 
 // A title ended: the queue goes first (before the next episode). Sync answer from the
 // cached count; the advance itself is a call that may find nothing playable.
-function queueOnEnded() {
+function queueOnEnded(fallback) {
   if (LISTS.queueCount <= 0 || LISTS.advancing) return false;
   LISTS.advancing = true;
   (async () => {
@@ -94,7 +94,8 @@ function queueOnEnded() {
       LISTS.queueCount = r.remaining;
       paintQueueButton();
       if (r.entry) { toast(`Up next from your queue: ${entryLabel(r.entry)}`, 3500); await playQueueEntry(r.entry); }
-    } catch { toast("Couldn't start the next title in your queue.", 4000); }
+      else if (fallback) fallback();
+    } catch { LISTS.queueCount = 0; paintQueueButton(); if (fallback) fallback(); }
     finally { LISTS.advancing = false; }
   })();
   return true;
@@ -115,7 +116,7 @@ function lThumb(tile) {
     const url = tile.poster || tile.icon;
     const img = new Image();
     img.referrerPolicy = "no-referrer";
-    img.onload = () => { art.style.backgroundImage = `url("${url}")`; art.innerHTML = ""; };
+    img.onload = () => { art.style.backgroundImage = `url(${JSON.stringify(url)})`; art.innerHTML = ""; };
     img.src = url;
   }
   return art;
@@ -430,7 +431,9 @@ async function paintQueue(body, standalone) {
 }
 document.getElementById("player-queue")?.addEventListener("click", (e) => { e.stopPropagation(); openQueue(); });
 // The count can drift (another device edited the queue): refresh when a title starts.
-el.video.addEventListener("loadedmetadata", () => { refreshListsOverview(); });
+el.video.addEventListener("loadedmetadata", () => {
+  lApi("GET", "/api/queue").then((q) => { LISTS.queueCount = q.total; paintQueueButton(); }).catch(() => {});
+});
 el.video.addEventListener("loadstart", paintQueueButton);
 paintQueueButton();
 refreshListsOverview();

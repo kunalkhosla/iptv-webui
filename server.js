@@ -12183,9 +12183,14 @@ function listTarget(req, c, id) {
   return c.st.lists.find((l) => l.id === id) || null;
 }
 function saveListTarget(t) { if (t.shared) scheduleSharedListsSave(); else scheduleUserStateSave(); }
+// Visible without building tiles (counts run for every list on every overview).
+const listVisible = (c, e) => {
+  const s = indexes[e.mode]?.byId?.get(Number(e.id));
+  return !!s && !c.blocked({ us_cert: vodCert(c.actx, e.mode, s) });
+};
 const listInfo = (c, req, l) => ({
   id: l.id, name: l.name, home: !!l.home,
-  count: l.items.filter((e) => listTile(c.actx, c.blocked, e.mode, e.id)).length,
+  count: l.items.filter((e) => listVisible(c, e)).length,
 });
 
 app.get("/api/lists", (req, res) => {
@@ -12194,8 +12199,8 @@ app.get("/api/lists", (req, res) => {
   const sh = sharedListFor(req.user.id);
   res.json({
     lists: c.st.lists.map((l) => listInfo(c, req, l)),
-    shared: { id: "shared", name: "Shared", count: sh.items.filter((e) => listTile(c.actx, c.blocked, e.mode, e.id)).length },
-    queue: { count: c.st.queue.filter((q) => listTile(c.actx, c.blocked, q.mode, q.id)).length },
+    shared: { id: "shared", name: "Shared", count: sh.items.filter((e) => listVisible(c, e)).length },
+    queue: { count: c.st.queue.filter((q) => listVisible(c, q)).length },
   });
 });
 // Which of this profile's lists hold a title (the add-to-list sheet, tile long-press).
@@ -12227,7 +12232,6 @@ app.post("/api/lists", express.json({ limit: "4kb" }), (req, res) => {
   const c = listsCtx(req, res); if (!c) return;
   const r = listsLib.createList(c.st.lists, req.body?.name);
   if (r.error) return res.status(r.error === "name taken" ? 409 : 400).json({ error: r.error });
-  c.st.lists = r.lists;
   // Optionally the first title, so "New list…" from a title page is one call.
   if (req.body?.mode != null) {
     if (!listTile(c.actx, c.blocked, req.body.mode, req.body.id)) return res.status(404).json({ error: "not found" });
@@ -12235,6 +12239,7 @@ app.post("/api/lists", express.json({ limit: "4kb" }), (req, res) => {
     if (a.error) return res.status(400).json({ error: a.error });
     r.list.items = a.items;
   }
+  c.st.lists = r.lists;
   scheduleUserStateSave();
   res.status(201).json(listInfo(c, req, r.list));
 });
