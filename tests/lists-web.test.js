@@ -21,7 +21,8 @@ test("app.js hands tiles to the lists menu and lets the queue go before the next
   assert.match(app, /card\.dataset\.vmode = cardMode/);
   assert.match(app, /action === "my-lists"\) openMyLists\(\)/);
   const ended = app.slice(app.indexOf("continueCatchup(); return;"));
-  assert.ok(ended.indexOf("queueOnEnded") > 0 && ended.indexOf("queueOnEnded") < ended.indexOf("autoAdvanceToNext"));
+  assert.match(ended, /queueOnEnded\(afterEnd\)\) return;/);
+  assert.ok(ended.indexOf("autoAdvanceToNext") < ended.indexOf("queueOnEnded(afterEnd)"), "the fallback is the old autoplay");
 });
 
 test("lists.js talks to the documented endpoints", () => {
