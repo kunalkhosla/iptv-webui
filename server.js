@@ -624,12 +624,32 @@ const episodeSeries = new Map((() => {
   try { return Object.entries(JSON.parse(fs.readFileSync(episodeSeriesFile, "utf8"))); } catch { return []; }
 })());
 let episodeSeriesTimer = null;
+const { episodeExtFromInfo } = require("./lib/episode-ext");
+const episodeExt = new Map(); // `${acct}|${episodeId}` -> container extension (panel's own)
+async function resolveEpisodeExt(actx, id, sidHint = null) {
+  const k = `${accountKeyOf(actx)}|${id}`;
+  if (episodeExt.has(k)) return episodeExt.get(k);
+  const sid = [sidHint, episodeSeries.get(k)].find((v) => /^\d{1,12}$/.test(String(v || ""))) || null;
+  if (!sid) return null;
+  const params = { series_id: String(sid) };
+  let info = cachedSeriesInfo(actx, sid);
+  let ext = episodeExtFromInfo(info, id);
+  if (!ext) {
+    try { info = await xtream(MODES.series.info, params, { actx, timeout: INFO_PANEL_TIMEOUT_MS }); } catch { info = null; }
+    ext = episodeExtFromInfo(info, id);
+  }
+  if (!ext) ext = episodeExtFromInfo((await infoStore.get(xtreamKey(actx, MODES.series.info, params)).catch(() => null))?.v, id);
+  if (ext) episodeExt.set(k, ext);
+  return ext;
+}
 function noteEpisodeSeries(actx, sid, info) {
   const acct = accountKeyOf(actx);
   let changed = false;
   for (const eps of Object.values(info?.episodes || {})) {
     for (const e of Array.isArray(eps) ? eps : []) {
       const k = `${acct}|${e?.id}`;
+      const x = episodeExtFromInfo({ episodes: { 0: [e] } }, e?.id);
+      if (x) episodeExt.set(k, x);
       if (episodeSeries.get(k) !== String(sid)) { episodeSeries.set(k, String(sid)); changed = true; }
     }
   }
@@ -18094,7 +18114,8 @@ async function spawnTranscoder(mode, id, quality, offsetSecs, audio, preset, key
   } else if (MODES[mode].local) {
     ext = getIndexesFor(currentAccount()).disk?.byId?.get(parseInt(id, 10))?.container || "mp4";
   } else {
-    ext = "mp4"; // series — see comment above
+    // series: the panel serves an episode only at its own container
+    ext = (await resolveEpisodeExt(currentAccount(), id)) || "mp4";
   }
   let sourceUrl = catchup ? null : streamUrl(mode, srcId, ext); // panel URL, or absolute path for disk
   let catchupSkip = 0;
@@ -19153,7 +19174,14 @@ app.get("/api/stream/:mode(live|movie|series|disk)/:id.:ext", async (req, res) =
     });
   }
 
-  const direct = streamUrl(req.params.mode, req.params.id, req.params.ext);
+  let streamExt = req.params.ext;
+  if (req.params.mode === "series") {
+    // The client's extension is only a hint (several app paths default to
+    // mp4); the panel's container_extension for the episode wins.
+    const real = await resolveEpisodeExt(currentAccount(), req.params.id, typeof req.query.series === "string" ? req.query.series : null);
+    if (real) streamExt = real;
+  }
+  const direct = streamUrl(req.params.mode, req.params.id, streamExt);
   // ?t=<secs> requests a transcode URL anchored at that source
   // offset — used when the client wants to fast-forward past the
   // already-encoded portion of the HLS playlist. t is part of the
@@ -19373,7 +19401,7 @@ app.get("/api/tracks/:mode(movie|series)/:id.:ext", async (req, res) => {
       return res.json({ audioTracks: learned.audioTracks.map(audioTracksLib.publicTrack), ...(cur != null ? { currentTrack: cur } : {}) });
     }
     const probed = await Promise.race([
-      probePanelTracks(mode, id, req.params.ext),
+      probePanelTracks(mode, id, streamExt),
       new Promise((r) => setTimeout(() => r(null), 10000)),
     ]);
     const out = { audioTracks: ((probed && probed.audioTracks) || []).map(audioTracksLib.publicTrack) };
