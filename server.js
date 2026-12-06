@@ -11983,8 +11983,6 @@ function recPlayGate(channelId) {
   let any = false, token = null;
   for (const rec of recs.values()) {
     if (rec.dead || !recLib.isActive(rec)) continue;
-    // Only recordings that run, wait, or start within minutes (a recording days ahead must not reroute every play).
-    if (rec.state === "scheduled" && recLib.startAtMs(rec, recSettings()) > now + 5 * 60_000) continue;
     any = true;
     if (String(rec.stream_id) !== String(channelId)) continue;
     if (rec.proc) recStopSource(rec, "viewer"); // the play request preempts the recorder's own connection

@@ -55,11 +55,12 @@ request just created is the viewer, the tee copies its segments, and from then o
 player stays on the server's stream until the user leaves; a retry or re-resolve keeps `vt` and never reopens the
 panel URL. Not attached in time: the new recording fails with "the player did not switch to the recording stream"
 (an existing recording just carries on by its own rules). A zap on the TV drops the token (new channel = direct again).
-**While any recording runs, waits, or starts within 5 minutes**, `GET /api/stream/live/<id>.m3u8` never hands out the panel URL: `direct` (and
+**While any recording is active (running, waiting, or scheduled)**, `GET /api/stream/live/<id>.m3u8` never hands out the panel URL: `direct` (and
 `transcode`) become the server's own stream (`/api/proxy?...&vt=<token of that channel's recording>`), so the server
 always sees the viewer and the recorder yields to it, or copies it. A play request of a recorded channel also stops
 the recorder's own ffmpeg and shuts its server source until the player attaches (same window). With recordings only
 on other channels `direct` is the proxy URL without a token (the recording waits for that viewer).
+(A viewer on the panel URL would be invisible when a scheduled recording starts, so scheduled recordings gate plays too.)
 Not covered: a player already on the direct panel stream on a device that did not start the recording (the server
 cannot see it).
 
@@ -120,3 +121,4 @@ Tested only against a fake panel (`/tmp` fake: HLS live, `max_connections=1` acc
 Unverified live: that the real provider's HLS segments are MPEG-TS (non-TS segments end a viewer recording with
 a note), ffmpeg's behaviour on its real live URL (`-c copy` of the channel's codecs, reconnects), and how the
 provider treats the manifest probe requests ffmpeg makes at start.
+- Raw `.ts` live channels (a non-m3u8 container) get the transcoder as `direct` while a recording is active; the app's hand-over on such a channel was not exercised (the fake panel only has HLS).
