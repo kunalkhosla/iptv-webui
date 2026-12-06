@@ -11958,8 +11958,9 @@ const REC_HANDOFF_MS = Math.max(5000, parseInt(process.env.RECORD_HANDOFF_MS || 
 const recHandoffToken = (id) => crypto.createHmac("sha256", PROXY_SECRET).update(`rec-handoff:${id}`).digest("hex").slice(0, 16);
 // A manifest request carrying a valid token for a pending recording of this channel: the caller IS the viewer.
 function recBindHandoff(req, mode, id) {
-  const vt = typeof req.query.vt === "string" ? req.query.vt : "";
-  if (!/^[0-9a-f]{16}$/.test(vt) || mode !== "live") return;
+  const raw = Array.isArray(req.query.vt) ? req.query.vt : [req.query.vt];
+  const vt = raw.find((x) => typeof x === "string" && /^[0-9a-f]{16}$/.test(x)) || "";
+  if (!vt || mode !== "live") return;
   // The token names one recording; every pending recording of the channel shares the same viewer.
   const valid = [...recs.values()].some((rec) => !rec.dead && rec.handoffUntil && String(rec.stream_id) === String(id) && recLib.isActive(rec)
     && crypto.timingSafeEqual(Buffer.from(vt), Buffer.from(recHandoffToken(rec.id))));
@@ -11982,6 +11983,8 @@ function recPlayGate(channelId) {
   let any = false, token = null;
   for (const rec of recs.values()) {
     if (rec.dead || !recLib.isActive(rec)) continue;
+    // Only recordings that run, wait, or start within minutes (a recording days ahead must not reroute every play).
+    if (rec.state === "scheduled" && recLib.startAtMs(rec, recSettings()) > now + 5 * 60_000) continue;
     any = true;
     if (String(rec.stream_id) !== String(channelId)) continue;
     if (rec.proc) recStopSource(rec, "viewer"); // the play request preempts the recorder's own connection
@@ -19294,9 +19297,10 @@ app.get("/api/stream/:mode(live|movie|series|disk)/:id.:ext", async (req, res) =
     zapLog(200);
   }
   // A recording is active: never hand out the panel URL (see recPlayGate).
-  const recGate = req.params.mode === "live" && req.params.ext === "m3u8" ? recPlayGate(req.params.id) : null;
-  const directOut = recGate ? `${signProxyUrl(direct)}${recGate.token ? `&vt=${recGate.token}` : ""}` : direct;
+  const recGate = req.params.mode === "live" ? recPlayGate(req.params.id) : null;
   const transcodeOut = recGate?.token ? `${transcodeUrl}&vt=${recGate.token}` : transcodeUrl;
+  // A raw .ts channel cannot be copied from the proxy (the tee needs HLS segments): its player takes the transcoder instead.
+  const directOut = !recGate ? direct : req.params.ext !== "m3u8" ? transcodeOut : `${signProxyUrl(direct)}${recGate.token ? `&vt=${recGate.token}` : ""}`;
   const primaryUrl = forceTranscode ? transcodeOut : directOut;
   res.json({
     direct: directOut,

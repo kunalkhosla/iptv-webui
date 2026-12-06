@@ -55,7 +55,7 @@ request just created is the viewer, the tee copies its segments, and from then o
 player stays on the server's stream until the user leaves; a retry or re-resolve keeps `vt` and never reopens the
 panel URL. Not attached in time: the new recording fails with "the player did not switch to the recording stream"
 (an existing recording just carries on by its own rules). A zap on the TV drops the token (new channel = direct again).
-**While any recording is active**, `GET /api/stream/live/<id>.m3u8` never hands out the panel URL: `direct` (and
+**While any recording runs, waits, or starts within 5 minutes**, `GET /api/stream/live/<id>.m3u8` never hands out the panel URL: `direct` (and
 `transcode`) become the server's own stream (`/api/proxy?...&vt=<token of that channel's recording>`), so the server
 always sees the viewer and the recorder yields to it, or copies it. A play request of a recorded channel also stops
 the recorder's own ffmpeg and shuts its server source until the player attaches (same window). With recordings only
