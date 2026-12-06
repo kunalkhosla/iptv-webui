@@ -126,3 +126,8 @@ test("server wiring: recorder is a background owner, yields to viewers, tees the
   assert.match(src, /!isKidProfile\(profileId\) && !!recRoot\(\)/);
   assert.match(src, /if \(!kidLiveOk\(gate, s\)\) return res\.status\(403\)/);
 });
+
+test("file names stay under 255 bytes for long non-Latin titles", () => {
+  const rec = { title: "क".repeat(200), channel: "த".repeat(200), startedAt: 0 };
+  assert.ok(Buffer.byteLength(R.baseName(rec, "UTC") + ".mp4") < 250);
+});

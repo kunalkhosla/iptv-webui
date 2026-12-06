@@ -5304,7 +5304,8 @@ app.get("/api/proxy", async (req, res, _next) => {
       // Record live: a whole live segment the viewer is fetching anyway is copied to a
       // recording of that channel (no second provider connection; docs/RECORD_LIVE.md).
       const liveEntry = recTees.size && upstream.status === 200 && !req.headers.range ? streams.get(owner) : null;
-      let teeChunks = liveEntry && liveEntry.mode === "live" && recTees.has(String(liveEntry.id)) ? [] : null;
+      const teeId = liveEntry && liveEntry.mode === "live" && liveEntry.accountKey === accountKeyOf(ownerAccount) ? String(liveEntry.id) : null;
+      let teeChunks = teeId && recTees.has(teeId) ? [] : null;
       let teeBytes = 0;
       src.on("data", (c) => {
         const now = Date.now();
@@ -5314,7 +5315,7 @@ app.get("/api/proxy", async (req, res, _next) => {
       src.on("end", () => {
         const want = Number(upstream.headers.get("content-length")) || 0;
         if (teeChunks && teeBytes > 0 && (!want || want === teeBytes)) {
-          try { recTeeSegment(owner, target, Buffer.concat(teeChunks)); } catch (e) { console.warn(`[record] tee: ${e.message}`); }
+          try { recTeeSegment(owner, target, Buffer.concat(teeChunks), teeId); } catch (e) { console.warn(`[record] tee: ${e.message}`); }
         }
       });
       src.on("error", () => res.end()).pipe(res);
@@ -11615,7 +11616,7 @@ function saveRecordings(now = false) {
     recSaveTimer = null;
     try {
       const out = { settings: recStore.settings, recs: [...recs.values()].map((r) => {
-        const { proc, fd, seen, tSeg, lastFree, lastFreeAt, retryAt, finishing, ...keep } = r;
+        const { proc, fd, seen, tSeg, lastFree, lastFreeAt, retryAt, finishing, dead, ...keep } = r;
         return keep;
       }) };
       fs.writeFileSync(recordingsFile + ".tmp", JSON.stringify(out));
@@ -11643,7 +11644,7 @@ const recOwnerKey = (rec) => `record:${rec.id}`;
 const isRecordOwner = (o) => typeof o === "string" && o.startsWith("record:");
 
 function recWrite(rec, buf) {
-  if (rec.state !== "recording" || !buf.length) return false;
+  if (rec.dead || rec.state !== "recording" || !buf.length) return false;
   const root = recRoot();
   if (!root) return false;
   const now = Date.now();
@@ -11671,6 +11672,9 @@ function recStopSource(rec, reason) {
   recTeeSet(rec, false);
   rec.source = null;
 }
+let recRemuxChain = Promise.resolve();
+// One remux at a time: each checks free space just before it writes.
+function recRemuxQueue(fn) { const r = recRemuxChain.then(fn, fn); recRemuxChain = r.catch(() => {}); return r; }
 // Stream-copy the spool into a real container. True when the output looks complete.
 function recRemux(src, dst, ext) {
   return new Promise((resolve) => {
@@ -11702,6 +11706,7 @@ async function recFinish(rec, note, { discard = false } = {}) {
   const now = Date.now();
   try {
     if (discard) {
+      rec.dead = true;
       if (spool) fs.rmSync(spool, { force: true });
       if (rec.file && root) fs.rmSync(path.join(root, rec.file), { force: true });
       recs.delete(rec.id);
@@ -11727,10 +11732,14 @@ async function recFinish(rec, note, { discard = false } = {}) {
       let name = null;
       const settings = recSettings();
       for (const ext of ["mp4", "mkv"]) {
-        const freeNow = diskDownloadFreeBytes(root);
-        if (freeNow != null && freeNow < size * 1.1 + settings.floorGb * 1024 ** 3) break;
         const tmp = path.join(dir, `.rec-${rec.id}.remux.${ext}`);
-        if (await recRemux(spool, tmp, ext)) {
+        const ok = await recRemuxQueue(async () => {
+          const freeNow = diskDownloadFreeBytes(root);
+          if (freeNow == null || freeNow < size * 1.1 + settings.floorGb * 1024 ** 3) return null;
+          return recRemux(spool, tmp, ext);
+        });
+        if (ok === null) break;
+        if (ok) {
           const n = recLib.uniqueName(base, (x) => fs.existsSync(path.join(dir, x)), ext);
           fs.renameSync(tmp, path.join(dir, n));
           fs.rmSync(spool, { force: true });
@@ -11774,10 +11783,11 @@ function liveTranscoderFor(channelId) {
   return null;
 }
 // /api/proxy hook: a whole, successfully fetched segment of the viewer's live channel.
-function recTeeSegment(owner, target, buf) {
+function recTeeSegment(owner, target, buf, fetchedId) {
   if (!recTees.size) return;
   const ent = streams.get(owner);
-  if (!ent || ent.mode !== "live" || ent.displaced) return;
+  // Still the channel the segment was requested for (a zap meanwhile makes it stale).
+  if (!ent || ent.mode !== "live" || ent.displaced || String(ent.id) !== String(fetchedId)) return;
   const set = recTees.get(String(ent.id));
   if (!set || liveTranscoderFor(ent.id)) return; // with a transcoder, its segments feed the recording instead
   const key = recLib.segmentKey(target);
@@ -11823,6 +11833,7 @@ const recFetchGate = (rec) => {
     if (!diskDlSchedule.isBackgroundOwner(k)) { holder = "viewer"; break; }
     holder = "background";
   }
+  if (!holder && [...recs.values()].some((o) => o !== rec && o.proc && o.proc.exitCode == null && o.proc.signalCode == null)) holder = "background";
   return {
     holder, downloads,
     graceOver: Date.now() - diskDownloadLastViewerAt >= DISK_DOWNLOAD_RESUME_GRACE_MS
@@ -11841,6 +11852,7 @@ function recStartFetch(rec) {
     "-i", url, "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-f", "mpegts", "pipe:1"];
   const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
   try { require("os").setPriority(proc.pid, 10); } catch {}
+  proc.on("error", (e) => console.warn(`[record] ffmpeg: ${e.message}`));
   rec.proc = proc;
   rec.source = "server";
   rec.pausedReason = null;
@@ -11858,6 +11870,7 @@ function recStartFetch(rec) {
     if (rec.proc !== proc) return;
     rec.proc = null;
     rec.source = null;
+    if (rec.dead) { try { const r = recRoot(); if (r) fs.rmSync(spoolOf(rec, r), { force: true }); } catch {} return; }
     if (rec.state !== "recording") return;
     // Yielded to a viewer / a panel refresh: wait for the gate again. Anything else: a dead feed, retry with backoff.
     if (rec.pausedReason) { rec.state = "waiting"; rec.waitingFor = "viewer"; rec.gaps = (rec.gaps || 0) + 1; saveRecordings(); return; }
@@ -11881,14 +11894,16 @@ async function recordTick() {
     const free = root ? diskDownloadFreeBytes(root) : null;
     const used = recUsedBytes();
     for (const rec of [...recs.values()]) {
-      if (!recLib.isActive(rec) || rec.finishing) continue;
+      if (rec.dead || recs.get(rec.id) !== rec || !recLib.isActive(rec) || rec.finishing) continue;
       // Recorded time: the ticks during which bytes were arriving.
       if (rec.state === "recording" && rec.lastDataAt && now - rec.lastDataAt < 15_000) rec.recordedMs = (rec.recordedMs || 0) + Math.min(now - (rec.tickAt || now), 5000);
       rec.tickAt = now;
       if (!root) { recFinish(rec, "stopped: disk not configured").catch(() => {}); continue; }
       if (recLib.missed(rec, now, settings)) { rec.state = "failed"; rec.note = "never got the connection before it ended"; rec.finishedAt = now; saveRecordings(); continue; }
-      const stop = recLib.stopReason(rec, { now, freeBytes: free, usedBytes: used, settings });
-      if (stop) { await recFinish(rec, stop.note); continue; }
+      let stop = recLib.stopReason(rec, { now, freeBytes: free, usedBytes: used, settings });
+      // The next programme on this channel is due: hand over at the boundary instead of after the post pad.
+      if (!stop && rec.stop_ts && now >= rec.stop_ts * 1000 && [...recs.values()].some((o) => o !== rec && !o.startedAt && recLib.isActive(o) && String(o.stream_id) === String(rec.stream_id) && recLib.startAtMs(o, settings) <= now)) stop = { reason: "end", note: null };
+      if (stop) { recFinish(rec, stop.note).catch((e) => console.warn(`[record] finish: ${e.message}`)); continue; }
       // Who is watching what.
       const id = String(rec.stream_id);
       let viewerOnChannel = false, otherViewer = false;
@@ -11934,7 +11949,7 @@ async function recordTick() {
     // Failed / cancelled entries only clutter the list: gone after 2 days.
     for (const rec of [...recs.values()]) if (rec.state === "failed" && now - (rec.finishedAt || rec.createdAt) > 2 * 86400e3) recs.delete(rec.id);
     // Auto-delete (0 = keep).
-    for (const rec of recLib.autoDeleteDue([...recs.values()], settings.autoDeleteDays, now)) await recFinish(rec, null, { discard: true });
+    for (const rec of recLib.autoDeleteDue([...recs.values()], settings.autoDeleteDays, now)) recFinish(rec, null, { discard: true }).catch(() => {});
     for (const rec of recs.values()) if (rec.state === "recording") { saveRecordings(); break; }
   } finally { recTicking = false; }
 }
@@ -12003,7 +12018,7 @@ app.post("/api/recordings", express.json({ limit: "4kb" }), (req, res) => {
   const ok = recLib.canCreate({ freeBytes: diskDownloadFreeBytes(root), usedBytes: recUsedBytes(), settings: recSettings(), activeCount: recActiveCount() });
   if (!ok.ok) return res.status(409).json({ error: ok.error, message: ok.message });
   const dup = [...recs.values()].find((r) => recLib.isActive(r) && String(r.stream_id) === String(s.id)
-    && (mode === "now" ? !r.start_ts || (r.stop_ts * 1000 > nowMs) : r.start_ts === start_ts));
+    && (mode === "now" ? (r.state === "recording" || r.state === "waiting" || !r.start_ts) : r.start_ts === start_ts));
   if (dup) return res.json({ ok: true, id: dup.id, existing: true, ...recordingsPayload(req.profileId) });
   const rec = {
     id: crypto.randomUUID(), stream_id: s.id, channel: liveChannelLabel(s.name), icon: s.icon || null,
@@ -12023,6 +12038,7 @@ app.post("/api/recordings/:id/stop", (req, res) => {
   if (!recRequireAllowed(req, res)) return;
   const rec = recs.get(req.params.id);
   if (!rec) return res.status(404).json({ error: "not found" });
+  if (rec.finishing || rec.state === "finishing") return res.status(409).json({ error: "finishing", message: "Still finishing, try again in a moment" });
   const done = (async () => {
     if (!recLib.isActive(rec)) return;
     if (!rec.startedAt) { rec.finishedAt = Date.now(); rec.state = "failed"; rec.note = "cancelled"; saveRecordings(true); return; }
@@ -12035,6 +12051,7 @@ app.delete("/api/recordings/:id", (req, res) => {
   if (!recRequireAllowed(req, res)) return;
   const rec = recs.get(req.params.id);
   if (!rec) return res.status(404).json({ error: "not found" });
+  if (rec.finishing || rec.state === "finishing") return res.status(409).json({ error: "finishing", message: "Still finishing, try again in a moment" });
   recFinish(rec, null, { discard: true }).then(() => res.json({ ok: true, ...recordingsPayload(req.profileId) }),
     () => res.status(500).json({ error: "delete failed" }));
 });
