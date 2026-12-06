@@ -3973,3 +3973,31 @@ body.filter-open #scrim { opacity: 1; pointer-events: auto; }
   padding: 12px 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
 }
 #handoff-prompt span { flex: 1 1 260px; }
+
+/* ── Sports hub and Record live (public/sports.js) ─────────────────────── */
+.sports-rail { flex: 0 0 auto; margin: 0 0 4px; }
+.sports-rail .rail-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.x-link { background: transparent; border: 1px solid var(--line); color: var(--fg); border-radius: 16px; padding: 6px 14px; font-family: inherit; font-size: 12.5px; cursor: pointer; }
+.x-link:hover, .x-link:focus-visible { border-color: var(--accent); }
+.x-link.danger { color: #e8836f; }
+.x-link:disabled { opacity: 0.5; cursor: default; }
+.x-card.x-sports, .x-card.x-recs { width: min(760px, 100%); }
+.x-sport-name { margin: 18px 0 2px; font-family: var(--font-display); font-weight: 400; font-size: 22px; letter-spacing: 0.02em; }
+.x-sports-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.x-sports-grid .match-tile { flex: none; }
+.x-sports .x-link { margin-top: 16px; }
+.x-rec-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.x-rec-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.x-rec-info { min-width: 0; }
+.x-rec-title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.x-rec-meta { font-size: 12px; color: var(--fg-dim); margin-top: 2px; }
+.x-rec-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+.x-recs .x-form { flex-wrap: wrap; align-items: center; }
+.x-recs .x-form input { flex: 0 0 90px; }
+.gp-rec {
+  position: absolute; right: 6px; bottom: 4px; width: 20px; height: 20px; border-radius: 50%; padding: 0;
+  background: transparent; border: 1px solid var(--line); color: #e8604c; font-size: 10px; line-height: 1; cursor: pointer; opacity: 0;
+}
+.guide-program:hover .gp-rec, .gp-rec:focus-visible { opacity: 1; }
+#player-record.on { color: #e8604c; }
+@media (max-width: 600px) { .x-sports-grid { grid-template-columns: 1fr 1fr; } .x-rec-item { flex-direction: column; align-items: flex-start; } }

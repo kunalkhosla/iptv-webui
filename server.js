@@ -4023,7 +4023,7 @@ function streamingNow(actx, { viewersOnly = false } = {}) {
   const key = actx ? accountKeyOf(actx) : null;
   for (const [owner, v] of streams) {
     if (v.displaced || now - v.lastSeen >= LIVE_IDLE_GRACE_MS) continue;
-    if (viewersOnly && diskDlSchedule.isDiskDownloadOwner(owner)) continue;
+    if (viewersOnly && diskDlSchedule.isYieldingOwner(owner)) continue;
     if (key && v.accountKey !== key) continue; // the 1-connection cap is per panel account
     if (v.mode === "disk") continue; // local files never touch the panel
     return true;
@@ -4770,7 +4770,7 @@ function claimPanelFromDiskDownloads(label) {
   diskDownloadPanelClaimAt = Date.now();
   let n = 0, present = 0;
   for (const [k, v] of streams) {
-    if (!diskDlSchedule.isDiskDownloadOwner(k)) continue;
+    if (!diskDlSchedule.isYieldingOwner(k)) continue;
     present++;
     if (v.displaced) continue;
     v.displaced = true;
@@ -4793,7 +4793,7 @@ function preemptDiskDownloadsForViewer(reason) {
   if (reason !== "queue") diskDownloadLastViewerAt = Date.now(); // "queue" = a phone download, not a viewer
   let n = 0;
   for (const [k, v] of streams) {
-    if (!diskDlSchedule.isDiskDownloadOwner(k) || v.displaced) continue;
+    if (!diskDlSchedule.isYieldingOwner(k) || v.displaced) continue;
     v.displaced = true;
     for (const kill of v.killers) { try { kill(reason); } catch {} }
     n++;
@@ -5301,9 +5301,21 @@ app.get("/api/proxy", async (req, res, _next) => {
       // reading, data stops, idle grows, and it reaps correctly.
       const src = Readable.fromWeb(upstream.body);
       let lastTouch = Date.now();
-      src.on("data", () => {
+      // Record live: a whole live segment the viewer is fetching anyway is copied to a
+      // recording of that channel (no second provider connection; docs/RECORD_LIVE.md).
+      const liveEntry = recTees.size && upstream.status === 200 && !req.headers.range ? streams.get(owner) : null;
+      let teeChunks = liveEntry && liveEntry.mode === "live" && recTees.has(String(liveEntry.id)) ? [] : null;
+      let teeBytes = 0;
+      src.on("data", (c) => {
         const now = Date.now();
         if (now - lastTouch > 15000) { lastTouch = now; touchStream(owner); }
+        if (teeChunks) { teeBytes += c.length; if (teeBytes > 48 * 1048576) teeChunks = null; else teeChunks.push(c); }
+      });
+      src.on("end", () => {
+        const want = Number(upstream.headers.get("content-length")) || 0;
+        if (teeChunks && teeBytes > 0 && (!want || want === teeBytes)) {
+          try { recTeeSegment(owner, target, Buffer.concat(teeChunks)); } catch (e) { console.warn(`[record] tee: ${e.message}`); }
+        }
       });
       src.on("error", () => res.end()).pipe(res);
     } else {
@@ -5723,7 +5735,7 @@ async function runDownloadJob(job) {
     // A tile preview gives way: wait for its ffmpeg (and connection) to be gone.
     const previewGone = stopPreviews("phone download");
     if (previewGone) { await previewGone; continue; }
-    const slotHeld = [...streams.entries()].some(([k, v]) => k !== owner && v.accountKey === accountKey && !v.displaced && !v.preview && !diskDlSchedule.isDiskDownloadOwner(k));
+    const slotHeld = [...streams.entries()].some(([k, v]) => k !== owner && v.accountKey === accountKey && !v.displaced && !v.preview && !diskDlSchedule.isYieldingOwner(k));
     if (slotHeld) { await waitForViewer(); continue; }
     if (accountKey === accountKeyOf(ownerAccount)) preemptDiskDownloadsForViewer("queue");
     const ac = new AbortController();
@@ -11506,6 +11518,537 @@ app.delete("/api/match-alerts/follows/:id", (req, res) => {
   scheduleUserStateSave();
   res.json(matchPayload(req.profileId));
 });
+// ── Sports hub (docs/SPORTS_HUB.md) ─────────────────────────────────────────
+// Live now / starting soon / upcoming sport from the cached guide (no panel
+// traffic), grouped Cricket / Football / Other sports, plus the profile's
+// followed teams. Same tile shape as match alerts; a tile only opens (the
+// client plays on an explicit tap). Kid profiles see only channels they browse.
+const SPORT_GROUPS = [["cricket", "Cricket"], ["football", "Football"], ["other", "Other sports"]];
+const SPORTS_SOON_MS = 3 * 3600e3;
+function sportsEventsFor(now = Date.now()) {
+  const g = matchGuide();
+  if (!g) return { guide: null, events: [] };
+  if (!g.sportEvents || now - g.sportEvents.at > 5 * 60e3) {
+    g.sportEvents = { at: now, events: matchLib.findSportEvents({ channels: g.channels, now }) };
+  }
+  return { guide: g, events: g.sportEvents.events };
+}
+function sportsPayload(profileId) {
+  const available = isOwnerAccount(currentAccount());
+  const out = { available, canRecord: false, sections: [], rails: [], favourites: [] };
+  if (!available || !profileId) return out;
+  out.canRecord = recordingsAllowed(profileId);
+  const { guide, events } = sportsEventsFor();
+  if (!guide) return out;
+  const now = Date.now();
+  const gate = events.length ? liveGateFor(profileId) : null;
+  const groups = new Map(SPORT_GROUPS.map(([k, label]) => [k, { sport: k, label, live: [], soon: [], upcoming: [] }]));
+  for (const ev of events) {
+    if (ev.stop <= now) continue;
+    const ch = matchChannelFor(guide, ev, profileId, gate);
+    if (!ch) continue;
+    const grp = groups.get(ev.sport === "cricket" || ev.sport === "football" ? ev.sport : "other");
+    const item = {
+      key: `${ev.key}@${Math.floor(ev.start / 1000)}`,
+      title: ev.name,
+      start_ts: Math.floor(ev.start / 1000),
+      stop_ts: Math.floor(ev.stop / 1000),
+      live: ev.start <= now,
+      stream_id: ch.stream.id,
+      channel: liveChannelLabel(ch.stream.name),
+      icon: ch.stream.icon || null,
+      channel_count: ch.count,
+      sport: grp.sport,
+    };
+    const list = item.live ? grp.live : ev.start - now <= SPORTS_SOON_MS ? grp.soon : grp.upcoming;
+    list.push({ item, count: ch.count });
+  }
+  for (const grp of groups.values()) {
+    // Live: the most widely carried first; the rest soonest first.
+    grp.live.sort((a, b) => b.count - a.count || a.item.start_ts - b.item.start_ts);
+    const cut = (l, n) => l.slice(0, n).map((x) => x.item);
+    const sec = { sport: grp.sport, label: grp.label, live: cut(grp.live, 12), soon: cut(grp.soon, 12), upcoming: cut(grp.upcoming, 12) };
+    if (sec.live.length || sec.soon.length || sec.upcoming.length) out.sections.push(sec);
+    if (sec.live.length) out.rails.push({ sport: grp.sport, title: `Live now: ${grp.label}`, items: sec.live.slice(0, 10) });
+  }
+  out.favourites = matchPayload(profileId).upcoming.slice(0, 10).map((u) => ({ ...u, sport: u.sport || null }));
+  return out;
+}
+app.get("/api/sports", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!req.profileId) return res.json({ available: false, canRecord: false, sections: [], rails: [], favourites: [] });
+  res.json(sportsPayload(req.profileId));
+});
+
+// ── Record live (docs/RECORD_LIVE.md) ───────────────────────────────────────
+// "Record this" on a live programme. One growing MPEG-TS spool file per
+// recording, fed by ONE source at a time and never by a second provider
+// connection:
+//   viewer: the player's own segments (proxy, or the transcoder's) are copied
+//           to disk while someone watches that channel;
+//   server: the recorder's own ffmpeg, only when nobody is watching (same gate
+//           and grace as Save to Disk), yielding the moment a viewer plays.
+// Waiting otherwise. Finished files land in <disk root>/Recordings/ (Disk library).
+const recLib = require("./lib/recordings");
+const RECORD_DIR_NAME = "Recordings";
+const RECORD_ENABLED = process.env.RECORD_LIVE !== "0";
+const recordingsFile = path.join(DATA_DIR, "recordings.json");
+const RECORD_TICK_MS = Math.max(200, parseInt(process.env.RECORD_TICK_MS || "2000", 10) || 2000);
+const recStore = loadJsonStore(recordingsFile, "recordings", (d) => !!d && Array.isArray(d.recs)) || { settings: {}, recs: [] };
+const recs = new Map();
+for (const r of recStore.recs) {
+  if (!r || !r.id) continue;
+  // The process that was feeding it is gone: it carries on (appending to the same spool) when it can.
+  if (r.state === "recording" || r.state === "finishing") { r.state = "waiting"; r.waitingFor = "grace"; }
+  r.source = null; delete r.finishing;
+  recs.set(r.id, r);
+}
+function recEnv() {
+  return { floorGb: process.env.RECORD_MIN_FREE_GB, maxMinutes: process.env.RECORD_MAX_MINUTES, maxGb: process.env.RECORD_MAX_GB,
+    quotaGb: process.env.RECORD_QUOTA_GB, autoDeleteDays: process.env.RECORD_AUTO_DELETE_DAYS,
+    prePadMin: process.env.RECORD_PRE_PAD_MIN, postPadMin: process.env.RECORD_POST_PAD_MIN };
+}
+const recSettings = () => recLib.normalizeSettings(recStore.settings, recEnv());
+let recSaveTimer = null;
+function saveRecordings(now = false) {
+  const write = () => {
+    recSaveTimer = null;
+    try {
+      const out = { settings: recStore.settings, recs: [...recs.values()].map((r) => {
+        const { proc, fd, seen, tSeg, lastFree, lastFreeAt, retryAt, finishing, ...keep } = r;
+        return keep;
+      }) };
+      fs.writeFileSync(recordingsFile + ".tmp", JSON.stringify(out));
+      fs.renameSync(recordingsFile + ".tmp", recordingsFile);
+    } catch (e) { console.warn(`[record] save failed: ${e.message}`); }
+  };
+  if (now) { if (recSaveTimer) clearTimeout(recSaveTimer); write(); }
+  else if (!recSaveTimer) { recSaveTimer = setTimeout(write, 2000); recSaveTimer.unref?.(); }
+}
+function recRoot() {
+  const user = ownerUser();
+  const root = userDiskPath(user);
+  return root && userDiskEnabled(user) ? root : null;
+}
+const recDirOf = (root) => path.join(root, RECORD_DIR_NAME);
+const spoolOf = (rec, root) => path.join(recDirOf(root), `.rec-${rec.id}.ts.part`);
+const recUsedBytes = () => { let n = 0; for (const r of recs.values()) n += r.bytes || 0; return n; };
+const recActiveCount = () => [...recs.values()].filter(recLib.isActive).length;
+// May this profile create / see recordings? Owner account (Disk is owner-only), an unlocked
+// adult profile (kids never; a PIN-locked profile has no profileId here at all).
+function recordingsAllowed(profileId) {
+  return RECORD_ENABLED && !!profileId && isOwnerAccount(currentAccount()) && !isKidProfile(profileId) && !!recRoot();
+}
+const recOwnerKey = (rec) => `record:${rec.id}`;
+const isRecordOwner = (o) => typeof o === "string" && o.startsWith("record:");
+
+function recWrite(rec, buf) {
+  if (rec.state !== "recording" || !buf.length) return false;
+  const root = recRoot();
+  if (!root) return false;
+  const now = Date.now();
+  // Free space is re-read at most every 2 s; the floor is checked before every write.
+  if (!rec.lastFreeAt || now - rec.lastFreeAt > 2000) { rec.lastFree = diskDownloadFreeBytes(root); rec.lastFreeAt = now; }
+  const stop = recLib.stopReason(rec, { now, freeBytes: rec.lastFree != null ? rec.lastFree - buf.length : null, usedBytes: recUsedBytes(), settings: recSettings() });
+  if (stop && stop.reason !== "end") { recFinish(rec, stop.note).catch(() => {}); return false; }
+  try {
+    if (rec.fd == null) { fs.mkdirSync(recDirOf(root), { recursive: true }); rec.fd = fs.openSync(spoolOf(rec, root), "a"); }
+    fs.writeSync(rec.fd, buf);
+  } catch (e) {
+    console.warn(`[record] ${rec.id} write failed: ${e.message}`);
+    recFinish(rec, `stopped: ${e.code === "ENOSPC" ? "disk full" : "write error"}`).catch(() => {});
+    return false;
+  }
+  rec.bytes = (rec.bytes || 0) + buf.length;
+  rec.lastDataAt = now;
+  return true;
+}
+function recStopSource(rec, reason) {
+  if (rec.proc) { try { rec.proc.kill("SIGKILL"); } catch {} }
+  const owner = recOwnerKey(rec);
+  const e = streams.get(owner);
+  if (e) { for (const k of e.killers) { try { k(reason || "stop"); } catch {} } streams.delete(owner); }
+  recTeeSet(rec, false);
+  rec.source = null;
+}
+// Stream-copy the spool into a real container. True when the output looks complete.
+function recRemux(src, dst, ext) {
+  return new Promise((resolve) => {
+    const p = spawn("ffmpeg", ["-hide_banner", "-nostats", "-loglevel", "error", "-y", "-fflags", "+genpts+discardcorrupt", "-i", src,
+      "-map", "0:v?", "-map", "0:a?", "-c", "copy", ...(ext === "mp4" ? ["-movflags", "+faststart"] : []), "-f", ext === "mp4" ? "mp4" : "matroska", dst],
+      { stdio: ["ignore", "ignore", "pipe"] });
+    try { require("os").setPriority(p.pid, 10); } catch {}
+    let err = "";
+    p.stderr.on("data", (d) => { err = (err + d).slice(-400); });
+    const timer = setTimeout(() => { try { p.kill("SIGKILL"); } catch {} }, 20 * 60_000);
+    p.on("error", () => { clearTimeout(timer); resolve(false); });
+    p.on("exit", (code) => {
+      clearTimeout(timer);
+      let ok = false;
+      try { ok = code === 0 && fs.statSync(dst).size > 0; } catch {}
+      if (!ok) console.warn(`[record] remux to ${ext} failed (exit ${code}): ${err.trim().split("\n").pop() || ""}`);
+      resolve(ok);
+    });
+  });
+}
+// End a recording: keep what was recorded (a playable file in Recordings/), or remove it.
+async function recFinish(rec, note, { discard = false } = {}) {
+  if (rec.finishing) return;
+  rec.finishing = true;
+  recStopSource(rec, "finish");
+  if (rec.fd != null) { try { fs.closeSync(rec.fd); } catch {} rec.fd = null; }
+  const root = recRoot();
+  const spool = root ? spoolOf(rec, root) : null;
+  const now = Date.now();
+  try {
+    if (discard) {
+      if (spool) fs.rmSync(spool, { force: true });
+      if (rec.file && root) fs.rmSync(path.join(root, rec.file), { force: true });
+      recs.delete(rec.id);
+      saveRecordings(true);
+      if (root) buildDiskIndex(ownerAccount, root).catch(() => {});
+      return;
+    }
+    let size = 0;
+    try { size = spool ? fs.statSync(spool).size : 0; } catch {}
+    rec.finishedAt = now;
+    rec.bytes = size;
+    if (size < recLib.MIN_KEEP_BYTES) {
+      if (spool) fs.rmSync(spool, { force: true });
+      rec.state = "failed";
+      rec.note = note || "nothing was recorded";
+    } else {
+      const dir = recDirOf(root);
+      const base = recLib.baseName(rec, DISK_DOWNLOAD_WINDOW_TZ);
+      rec.state = "finishing";
+      saveRecordings(true);
+      // Remux (stream copy, no provider traffic) to MP4, else MKV: a duration, seeking and direct play.
+      // Needs room for a second copy above the floor; otherwise the .ts is kept as it is.
+      let name = null;
+      const settings = recSettings();
+      for (const ext of ["mp4", "mkv"]) {
+        const freeNow = diskDownloadFreeBytes(root);
+        if (freeNow != null && freeNow < size * 1.1 + settings.floorGb * 1024 ** 3) break;
+        const tmp = path.join(dir, `.rec-${rec.id}.remux.${ext}`);
+        if (await recRemux(spool, tmp, ext)) {
+          const n = recLib.uniqueName(base, (x) => fs.existsSync(path.join(dir, x)), ext);
+          fs.renameSync(tmp, path.join(dir, n));
+          fs.rmSync(spool, { force: true });
+          name = n;
+          try { rec.bytes = fs.statSync(path.join(dir, n)).size; } catch {}
+          break;
+        }
+        fs.rmSync(tmp, { force: true });
+      }
+      if (!name) {
+        name = recLib.uniqueName(base, (x) => fs.existsSync(path.join(dir, x)), "ts");
+        fs.renameSync(spool, path.join(dir, name));
+      }
+      rec.file = path.join(RECORD_DIR_NAME, name);
+      rec.state = "done";
+      const early = rec.start_ts && rec.startedAt && rec.startedAt > rec.start_ts * 1000 + 3 * 60e3;
+      const cut = rec.stop_ts && now < rec.stop_ts * 1000 - 2 * 60e3;
+      rec.partial = !!(early || cut || rec.gaps);
+      rec.note = note || (rec.partial ? (early ? "partial: started after the programme began" : "partial") : null);
+    }
+    saveRecordings(true);
+    console.log(`[record] ${rec.id} ${rec.state} ${rec.file || ""} ${(rec.bytes / 1048576).toFixed(0)} MB${rec.note ? ` (${rec.note})` : ""}`);
+    if (rec.state === "done" && root) {
+      try { await buildDiskIndex(ownerAccount, root); } catch (e) { console.warn(`[record] rescan failed: ${e.message}`); }
+    }
+  } finally { rec.finishing = false; }
+}
+
+// ── the viewer source: copy what a player already pulls through us.
+const recTees = new Map(); // channel id -> Set of recordings fed by that channel's viewer
+function recTeeSet(rec, on) {
+  const id = String(rec.stream_id);
+  let set = recTees.get(id);
+  if (on) { if (!set) recTees.set(id, (set = new Set())); set.add(rec); return; }
+  if (set) { set.delete(rec); if (!set.size) recTees.delete(id); }
+}
+function liveTranscoderFor(channelId) {
+  for (const t of transcoders.values()) {
+    if (t.mode === "live" && String(t.id) === String(channelId) && !t.catchup && !t.stopping && t.proc && t.proc.exitCode == null && Date.now() - (t.mediaAccess || 0) < 30_000) return t;
+  }
+  return null;
+}
+// /api/proxy hook: a whole, successfully fetched segment of the viewer's live channel.
+function recTeeSegment(owner, target, buf) {
+  if (!recTees.size) return;
+  const ent = streams.get(owner);
+  if (!ent || ent.mode !== "live" || ent.displaced) return;
+  const set = recTees.get(String(ent.id));
+  if (!set || liveTranscoderFor(ent.id)) return; // with a transcoder, its segments feed the recording instead
+  const key = recLib.segmentKey(target);
+  for (const rec of [...set]) {
+    if (rec.source !== "viewer" || rec.state !== "recording") continue;
+    rec.seen = rec.seen || recLib.createSeen();
+    if (rec.seen.has(key)) continue;
+    if (!recLib.looksLikeTs(buf)) {
+      rec.badSegs = (rec.badSegs || 0) + 1;
+      if (rec.badSegs >= 3) recFinish(rec, "stopped: this channel's stream is not MPEG-TS").catch(() => {});
+      continue;
+    }
+    rec.seen.add(key);
+    recWrite(rec, buf);
+  }
+}
+// The transcoder case: copy its newly finished segments, in order.
+function recTailTranscoder(rec) {
+  const t = liveTranscoderFor(rec.stream_id);
+  if (!t) return;
+  let m3u8 = "";
+  try { m3u8 = fs.readFileSync(path.join(t.dir, "index.m3u8"), "utf8"); } catch { return; }
+  const listed = [...m3u8.matchAll(/^seg_(\d+)\.ts$/gm)].map((x) => Number(x[1]));
+  if (!listed.length) return;
+  if (rec.tSeg == null || Math.max(...listed) < rec.tSeg - 5) rec.tSeg = -1; // first look, or a fresh transcode
+  for (const n of listed.sort((a, b) => a - b)) {
+    if (n <= rec.tSeg || rec.state !== "recording") continue;
+    let buf; try { buf = fs.readFileSync(path.join(t.dir, `seg_${String(n).padStart(5, "0")}.ts`)); } catch { continue; }
+    if (recWrite(rec, buf)) rec.tSeg = n; else break;
+  }
+}
+
+// ── the server source: the recorder's own ffmpeg (nobody is watching).
+const recFetchGate = (rec) => {
+  diskDownloadLastViewerAt = diskDlSchedule.latestViewerSeen(streams, diskDownloadLastViewerAt);
+  const owner = recOwnerKey(rec);
+  // Who else holds the connection. A Save-to-Disk transfer is not counted: it gives way to a recording.
+  let holder = null;
+  const downloads = [];
+  for (const [k, v] of streams) {
+    if (k === owner || v.displaced || v.accountKey !== accountKeyOf(ownerAccount)) continue;
+    if (diskDlSchedule.isDiskDownloadOwner(k)) { downloads.push(v); continue; }
+    if (!diskDlSchedule.isBackgroundOwner(k)) { holder = "viewer"; break; }
+    holder = "background";
+  }
+  return {
+    holder, downloads,
+    graceOver: Date.now() - diskDownloadLastViewerAt >= DISK_DOWNLOAD_RESUME_GRACE_MS
+      && !(diskDownloadPanelBusy > 0 || Date.now() - diskDownloadPanelClaimAt < DISK_DOWNLOAD_PANEL_CLAIM_MS),
+  };
+};
+function recStartFetch(rec) {
+  const owner = recOwnerKey(rec);
+  const killer = (reason) => { rec.pausedReason = reason; if (rec.proc) { try { rec.proc.kill("SIGKILL"); } catch {} } };
+  const adm = admitStream(owner, "live", rec.stream_id, killer, accountKeyOf(ownerAccount));
+  if (!adm.ok) { streams.delete(owner); return false; }
+  let url;
+  try { url = streamUrl("live", rec.stream_id, "m3u8", ownerAccount); } catch { streams.delete(owner); return false; }
+  const args = ["-hide_banner", "-nostats", "-loglevel", "error", "-user_agent", "Mozilla/5.0 (Linux; Android 12; Smart TV)",
+    ...panelReconnectArgs(), ...liveTolerantArgs(), "-fflags", "+genpts+discardcorrupt", "-err_detect", "ignore_err",
+    "-i", url, "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-f", "mpegts", "pipe:1"];
+  const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
+  try { require("os").setPriority(proc.pid, 10); } catch {}
+  rec.proc = proc;
+  rec.source = "server";
+  rec.pausedReason = null;
+  let lastTouch = 0, err = "";
+  proc.stdout.on("data", (buf) => {
+    if (rec.proc !== proc) return;
+    recWrite(rec, buf);
+    const now = Date.now();
+    if (now - lastTouch > 10_000) { lastTouch = now; touchStream(owner); }
+  });
+  proc.stderr.on("data", (d) => { err = (err + d).slice(-600); });
+  proc.on("exit", (code) => {
+    dropStreamKiller(owner, killer);
+    streams.delete(owner);
+    if (rec.proc !== proc) return;
+    rec.proc = null;
+    rec.source = null;
+    if (rec.state !== "recording") return;
+    // Yielded to a viewer / a panel refresh: wait for the gate again. Anything else: a dead feed, retry with backoff.
+    if (rec.pausedReason) { rec.state = "waiting"; rec.waitingFor = "viewer"; rec.gaps = (rec.gaps || 0) + 1; saveRecordings(); return; }
+    rec.failures = (rec.failures || 0) + 1;
+    rec.retryAt = Date.now() + Math.min(5000 * rec.failures, 60_000);
+    rec.state = "waiting"; rec.waitingFor = "retry";
+    console.warn(`[record] ${rec.id} feed ended (exit ${code}) retry ${rec.failures}: ${redactAllUrls(err.trim().split("\n").pop() || "")}`);
+    if (rec.failures > 8) recFinish(rec, "stopped: the channel stopped delivering").catch(() => {});
+  });
+  return true;
+}
+
+let recTicking = false;
+async function recordTick() {
+  if (recTicking) return;
+  recTicking = true;
+  try {
+    const now = Date.now();
+    const settings = recSettings();
+    const root = recRoot();
+    const free = root ? diskDownloadFreeBytes(root) : null;
+    const used = recUsedBytes();
+    for (const rec of [...recs.values()]) {
+      if (!recLib.isActive(rec) || rec.finishing) continue;
+      // Recorded time: the ticks during which bytes were arriving.
+      if (rec.state === "recording" && rec.lastDataAt && now - rec.lastDataAt < 15_000) rec.recordedMs = (rec.recordedMs || 0) + Math.min(now - (rec.tickAt || now), 5000);
+      rec.tickAt = now;
+      if (!root) { recFinish(rec, "stopped: disk not configured").catch(() => {}); continue; }
+      if (recLib.missed(rec, now, settings)) { rec.state = "failed"; rec.note = "never got the connection before it ended"; rec.finishedAt = now; saveRecordings(); continue; }
+      const stop = recLib.stopReason(rec, { now, freeBytes: free, usedBytes: used, settings });
+      if (stop) { await recFinish(rec, stop.note); continue; }
+      // Who is watching what.
+      const id = String(rec.stream_id);
+      let viewerOnChannel = false, otherViewer = false;
+      for (const [k, v] of streams) {
+        if (v.displaced || v.preview || diskDlSchedule.isBackgroundOwner(k) || v.accountKey !== accountKeyOf(ownerAccount)) continue;
+        if (now - v.lastSeen > 45_000) continue;
+        if (v.mode === "live" && String(v.id) === id) viewerOnChannel = true; else otherViewer = true;
+      }
+      const gate = recFetchGate(rec);
+      const d = recLib.decideSource({
+        now, rec, settings, viewerOnChannel, otherViewer: otherViewer || (gate.holder === "viewer" && !viewerOnChannel),
+        graceOver: gate.graceOver, slotFree: gate.holder !== "background",
+      });
+      if (d.source === "viewer") {
+        if (rec.source === "server") recStopSource(rec, "viewer");
+        if (!rec.startedAt) rec.startedAt = now;
+        if (rec.state !== "recording") { rec.state = "recording"; rec.waitingFor = null; saveRecordings(); }
+        rec.source = "viewer";
+        rec.failures = 0;
+        recTeeSet(rec, true);
+        recTailTranscoder(rec);
+      } else if (d.source === "server") {
+        recTeeSet(rec, false);
+        if (rec.proc || (rec.retryAt && now < rec.retryAt)) continue;
+        // A Save-to-Disk job holding the connection yields to a recording.
+        if (gate.downloads.length) { // wait a tick for its connection to close: never two at once
+          for (const v of gate.downloads) { v.displaced = true; for (const kill of v.killers) { try { kill("queue"); } catch {} } }
+          continue;
+        }
+        if (!rec.startedAt) rec.startedAt = now;
+        if (recStartFetch(rec)) { rec.state = "recording"; rec.waitingFor = null; saveRecordings(); }
+      } else {
+        if (rec.source === "viewer") { // the viewer left or switched channel: no feed, no second connection
+          rec.source = null; recTeeSet(rec, false);
+          rec.gaps = (rec.gaps || 0) + 1;
+        }
+        if (rec.proc && rec.source === "server") { recStopSource(rec, "viewer"); }
+        const wf = d.wait === "start" ? "start" : d.wait;
+        if (rec.state === "recording") { rec.state = "waiting"; saveRecordings(); }
+        if (rec.waitingFor !== wf) { rec.waitingFor = wf; saveRecordings(); }
+      }
+    }
+    // Failed / cancelled entries only clutter the list: gone after 2 days.
+    for (const rec of [...recs.values()]) if (rec.state === "failed" && now - (rec.finishedAt || rec.createdAt) > 2 * 86400e3) recs.delete(rec.id);
+    // Auto-delete (0 = keep).
+    for (const rec of recLib.autoDeleteDue([...recs.values()], settings.autoDeleteDays, now)) await recFinish(rec, null, { discard: true });
+    for (const rec of recs.values()) if (rec.state === "recording") { saveRecordings(); break; }
+  } finally { recTicking = false; }
+}
+setInterval(() => { recordTick().catch((e) => console.warn(`[record] ${e.message}`)); }, RECORD_TICK_MS).unref?.();
+
+function recDiskIdMap() {
+  const out = new Map();
+  const root = recRoot();
+  const meta = getIndexesFor(ownerAccount).disk?.meta;
+  if (!root || !meta) return out;
+  for (const [id, m] of meta) if (m.absPath) out.set(m.absPath, { id, durationSecs: m.durationSecs || null });
+  return out;
+}
+function recordingsPayload(profileId) {
+  const allowed = recordingsAllowed(profileId);
+  const settings = recSettings();
+  const root = allowed ? recRoot() : null;
+  const free = root ? diskDownloadFreeBytes(root) : null;
+  const out = { available: allowed, settings, free_gb: free != null ? Math.round(free / 1024 ** 3 * 10) / 10 : null,
+    used_gb: Math.round(recUsedBytes() / 1024 ** 3 * 100) / 100, recordings: [] };
+  if (!allowed) return out;
+  const ids = recDiskIdMap();
+  const now = Date.now();
+  out.recordings = [...recs.values()].sort((a, b) => b.createdAt - a.createdAt).map((r) => {
+    const hit = r.file ? ids.get(path.join(root, r.file)) : null;
+    const p = recLib.project(r, { diskId: hit ? hit.id : null, now });
+    if (hit?.durationSecs && (r.state === "done")) p.duration_sec = Math.round(hit.durationSecs);
+    return p;
+  });
+  return out;
+}
+const recRequireAllowed = (req, res) => {
+  if (!req.profileId) { res.status(401).json({ error: "profile required" }); return false; }
+  if (!recordingsAllowed(req.profileId)) { res.status(403).json({ error: "not_allowed" }); return false; }
+  return true;
+};
+app.get("/api/recordings", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json(recordingsPayload(req.profileId));
+});
+// Body: { stream_id, title?, start_ts?, stop_ts?, mode: "now" | "programme" }
+//   now:       from this moment, while the caller is watching that channel (the viewer source);
+//   programme: the whole programme (start_ts/stop_ts, seconds): scheduled when in the future,
+//              else from now (the viewer source when someone watches it, else the server's own fetch when free).
+app.post("/api/recordings", express.json({ limit: "4kb" }), (req, res) => {
+  if (!recRequireAllowed(req, res)) return;
+  const b = req.body || {};
+  const sid = parseInt(b.stream_id, 10);
+  const s = Number.isFinite(sid) ? getIndexesFor(ownerAccount).live?.byId?.get(sid) : null;
+  if (!s) return res.status(404).json({ error: "unknown channel" });
+  const gate = liveGateFor(req.profileId);
+  if (!kidLiveOk(gate, s)) return res.status(403).json({ error: "not_allowed" });
+  const mode = b.mode === "now" ? "now" : "programme";
+  const nowMs = Date.now();
+  let start_ts = Number(b.start_ts) || null, stop_ts = Number(b.stop_ts) || null;
+  if (stop_ts && (!start_ts || stop_ts <= start_ts || stop_ts * 1000 <= nowMs || stop_ts - start_ts > 12 * 3600)) {
+    if (stop_ts * 1000 <= nowMs) return res.status(400).json({ error: "programme is over" });
+    start_ts = null; stop_ts = null;
+  }
+  if (mode === "programme" && !stop_ts) return res.status(400).json({ error: "programme times required" });
+  if (start_ts && start_ts * 1000 > nowMs + 14 * 86400e3) return res.status(400).json({ error: "too far ahead" });
+  const watching = [...streams.entries()].some(([k, v]) => !v.displaced && !v.preview && !diskDlSchedule.isBackgroundOwner(k)
+    && v.mode === "live" && String(v.id) === String(s.id) && k === ownerKeyOf(req) && nowMs - v.lastSeen < 45_000);
+  if (mode === "now" && !watching) return res.status(409).json({ error: "not_watching", message: "Start watching this channel to record it" });
+  const root = recRoot();
+  const ok = recLib.canCreate({ freeBytes: diskDownloadFreeBytes(root), usedBytes: recUsedBytes(), settings: recSettings(), activeCount: recActiveCount() });
+  if (!ok.ok) return res.status(409).json({ error: ok.error, message: ok.message });
+  const dup = [...recs.values()].find((r) => recLib.isActive(r) && String(r.stream_id) === String(s.id)
+    && (mode === "now" ? !r.start_ts || (r.stop_ts * 1000 > nowMs) : r.start_ts === start_ts));
+  if (dup) return res.json({ ok: true, id: dup.id, existing: true, ...recordingsPayload(req.profileId) });
+  const rec = {
+    id: crypto.randomUUID(), stream_id: s.id, channel: liveChannelLabel(s.name), icon: s.icon || null,
+    title: String(unlabelTitle(b.title) || liveChannelLabel(s.name)).replace(/[\u0000-\u001f<>]/g, " ").trim().slice(0, 120) || "Recording",
+    start_ts, stop_ts, mode, profileId: req.profileId, createdAt: nowMs, state: "scheduled", bytes: 0, recordedMs: 0, waitingFor: "start",
+  };
+  // "Now" starts right away; a programme already under way starts right away too.
+  if (mode === "now" || !start_ts || recLib.startAtMs(rec, recSettings()) <= nowMs) rec.waitingFor = "grace";
+  recs.set(rec.id, rec);
+  saveRecordings(true);
+  console.log(`[record] ${rec.id} created ${mode} live:${s.id} ${start_ts ? `${new Date(start_ts * 1000).toISOString()}..${new Date(stop_ts * 1000).toISOString()}` : "open-ended"}`);
+  recordTick().catch(() => {});
+  res.json({ ok: true, id: rec.id, ...recordingsPayload(req.profileId) });
+});
+// Stop and keep what was recorded.
+app.post("/api/recordings/:id/stop", (req, res) => {
+  if (!recRequireAllowed(req, res)) return;
+  const rec = recs.get(req.params.id);
+  if (!rec) return res.status(404).json({ error: "not found" });
+  const done = (async () => {
+    if (!recLib.isActive(rec)) return;
+    if (!rec.startedAt) { rec.finishedAt = Date.now(); rec.state = "failed"; rec.note = "cancelled"; saveRecordings(true); return; }
+    await recFinish(rec, "stopped by you");
+  })();
+  done.then(() => res.json({ ok: true, ...recordingsPayload(req.profileId) }), () => res.status(500).json({ error: "stop failed" }));
+});
+// Delete the entry and its file.
+app.delete("/api/recordings/:id", (req, res) => {
+  if (!recRequireAllowed(req, res)) return;
+  const rec = recs.get(req.params.id);
+  if (!rec) return res.status(404).json({ error: "not found" });
+  recFinish(rec, null, { discard: true }).then(() => res.json({ ok: true, ...recordingsPayload(req.profileId) }),
+    () => res.status(500).json({ error: "delete failed" }));
+});
+app.put("/api/recordings/settings", express.json({ limit: "2kb" }), (req, res) => {
+  if (!recRequireAllowed(req, res)) return;
+  const b = req.body || {};
+  const cur = recStore.settings || {};
+  const next = { ...cur };
+  for (const k of ["floorGb", "maxMinutes", "maxGb", "quotaGb", "autoDeleteDays"]) if (b[k] !== undefined) next[k] = b[k];
+  recStore.settings = recLib.normalizeSettings(next, recEnv());
+  saveRecordings(true);
+  res.json(recordingsPayload(req.profileId));
+});
+
 let matchTicking = false;
 async function matchAlertsTick() {
   if (matchTicking) return;
@@ -16052,7 +16595,7 @@ function admitStream(owner, mode, id, killer, accountKey) {
   // Anything real (a viewer, a phone download) beats a tile preview, which
   // never counts against the cap. Save-to-Disk jobs never admit while a
   // preview holds the slot (slotHolder), so they are not checked here.
-  if (!diskDlSchedule.isDiskDownloadOwner(owner)) stopPreviews(`admit ${mode}`);
+  if (!diskDlSchedule.isYieldingOwner(owner)) stopPreviews(`admit ${mode}`);
   if (existing && existing.displaced) {
     // The previous request from this owner was displaced; the client
     // hasn't yet learned. Reject so it surfaces.
@@ -18165,7 +18708,7 @@ function remoteUnknownViewer(req, actx, skip = null) {
   const now = Date.now(), account = accountKeyOf(actx), mine = ownerKeyOf(req);
   for (const [owner, v] of streams) {
     if (owner === mine || v.displaced || v.preview || v.mode === "disk" || v.accountKey !== account) continue;
-    if (now - v.lastSeen >= REMOTE_SLOT_BUSY_MS || diskDlSchedule.isDiskDownloadOwner(owner)) continue;
+    if (now - v.lastSeen >= REMOTE_SLOT_BUSY_MS || diskDlSchedule.isYieldingOwner(owner)) continue;
     if (skip && v.mode === skip.mode && String(v.id) === String(skip.id)) continue;
     return true;
   }
@@ -18442,7 +18985,7 @@ app.get("/api/streams", (_req, res) => {
       owner_hash: crypto.createHash("sha1").update(owner).digest("hex").slice(0, 10),
       // A Save-to-Disk transfer: holds the provider slot but is not a viewer
       // (it yields to any play request and resumes after a restart).
-      background: diskDlSchedule.isDiskDownloadOwner(owner),
+      background: diskDlSchedule.isYieldingOwner(owner),
       // A tile preview (lowest priority, stops for any viewer); not a viewer.
       preview: !!v.preview,
       account_hash: crypto.createHash("sha1").update(v.accountKey || "").digest("hex").slice(0, 10),

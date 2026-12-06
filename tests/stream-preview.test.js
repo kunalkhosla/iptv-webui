@@ -185,7 +185,7 @@ test("server wiring: preview never counts as a viewer and anything real stops it
   assert.match(src, /if \(streamingRecently\(actx\) \|\| previewHoldsProvider\(\)\) return \{ audioTracks: \[\], busy: true \};/);
   assert.ok(src.indexOf("const previewGone = previewViewerActivity") < src.indexOf("const direct = streamUrl(req.params.mode, req.params.id, req.params.ext);"));
   // Any real admission stops a preview; previews never count against the cap.
-  assert.match(src, /if \(!diskDlSchedule\.isDiskDownloadOwner\(owner\)\) stopPreviews\(`admit \$\{mode\}`\);/);
+  assert.match(src, /if \(!diskDlSchedule\.isYieldingOwner\(owner\)\) stopPreviews\(`admit \$\{mode\}`\);/);
   assert.match(src, /!v\.displaced && !v\.preview\) sameAccount\.push/);
   // /api/streams: previews excluded from `active`.
   assert.match(src, /active: list\.filter\(\(x\) => !x\.background && !x\.preview\)\.length/);

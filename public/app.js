@@ -1381,6 +1381,7 @@ function renderHome() {
     el.guide.hidden = false;
     renderGuide();
     renderMatchStrip();
+    if (typeof renderSportsStrips === "function") renderSportsStrips();
   } else {
     el.guide.hidden = true;
     el.rails.hidden = false;
@@ -1911,6 +1912,7 @@ function renderRails() {
   // before the rails. Skipped on Live (the TV Guide has its own
   // chip strip).
   el.rails.appendChild(renderBrowseChipStrip(mode));
+  if (typeof renderSportsStrips === "function") renderSportsStrips();
 
   // ── Server-built rails path ───────────────────────────────────────
   // When /api/home/{mode} has landed, render exactly what the server
@@ -2899,6 +2901,7 @@ function paintEpgIntoRow(streamId, programs) {
       block.appendChild(bell);
       syncBell(bell);
     }
+    if (e > nowMs && typeof recordButton === "function") block.appendChild(recordButton(streamId, p));
     track.appendChild(block);
   }
   // The track was just emptied + repopulated; re-stamp the now-line

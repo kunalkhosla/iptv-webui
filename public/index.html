@@ -23,6 +23,7 @@
 <script defer src="/pause-keepalive.js"></script>
 <script defer src="/app.js"></script>
 <script defer src="/extras.js"></script>
+<script defer src="/sports.js"></script>
 <script defer src="/remote.js"></script>
 </head>
 <body>
@@ -192,7 +193,9 @@
       <div class="guide-toolbar">
         <h2>TV Guide</h2>
         <span class="guide-meta" id="guide-meta"></span>
+        <button id="guide-sports-btn" type="button">Sports hub</button>
         <button id="guide-matches-btn" type="button">Match alerts</button>
+        <button id="guide-recordings-btn" type="button">Recordings</button>
         <button id="guide-reminders-btn" type="button" title="My reminders">Reminders<span id="guide-reminders-count" class="rem-count" hidden></span></button>
         <button id="guide-top-btn" type="button" title="Scroll to top">↑ Top</button>
       </div>
@@ -309,6 +312,7 @@
           <div id="player-tracks-menu" hidden></div>
         </span>
         <button id="player-remote" title="Channel remote (↑/↓)" hidden>Remote</button>
+        <button id="player-record" title="Record this programme" aria-label="Record this programme" hidden>● Rec</button>
         <button id="player-audio" title="Audio track" hidden>Audio</button>
         <button id="player-quality" title="Video quality">Auto</button>
         <button id="player-speed" type="button" title="Playback speed" hidden>1x</button>

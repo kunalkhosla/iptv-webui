@@ -94,6 +94,7 @@ function openChannelPage(ch) {
     play("live", known || { id: ch.id, name: ch.name, icon: ch.icon || null });
   };
   body.appendChild(watch);
+  if (typeof addRecordControls === "function") addRecordControls(body, ch);
   watch.focus();
 }
 async function openLiveById(id) {
