@@ -5448,6 +5448,7 @@ async function play(mode, item, label, forceExt, useTranscode, diskSel, audioTra
     state.playing.audioTracks = resolved.audioTracks || [];
     state.playing.subtitleTracks = resolved.subtitleTracks || [];
     state.playing.subtitleUrls = resolved.subtitleUrls || [];
+    state.playing.serverSubs = resolved.subtitles || [];
     state.playing.selectedAudio = Number.isFinite(resolved.selectedAudio) ? resolved.selectedAudio : 0;
     // Probed full duration — lets the scrubber show real length AND lets
     // sendProgress save resume position for disk *transcodes* (avi/DTS),
@@ -5798,7 +5799,7 @@ function toggleCcMenu() {
 // text subtitles are side-loaded as <track> and toggled client-side.
 let diskTracksMenuOpen = false;
 function clearDiskTextTracks() {
-  el.video.querySelectorAll("track[data-disk]").forEach(t => t.remove());
+  el.video.querySelectorAll("track[data-disk],track[data-osub]").forEach(t => t.remove());
 }
 function closeDiskTracksMenu() {
   diskTracksMenuOpen = false;
@@ -5823,7 +5824,7 @@ function setupDiskTracksUI() {
   if (p.subShown == null) p.subShown = (p.diskSel && Number.isFinite(p.diskSel.sub)) ? p.diskSel.sub : null;
   const audioCount = (p.audioTracks || []).length;
   const subCount = (p.subtitleTracks || []).length;
-  if (el.playerTracks) el.playerTracks.hidden = !(audioCount > 1 || subCount > 0);
+  if (el.playerTracks) el.playerTracks.hidden = !(audioCount > 1 || subCount > 0 || (p.serverSubs || []).length > 0);
 }
 function buildDiskTracksMenu() {
   const p = state.playing, menu = el.playerTracksMenu;
@@ -5839,14 +5840,20 @@ function buildDiskTracksMenu() {
     }
   }
   const subs = p.subtitleTracks || [];
-  if (subs.length) {
+  const osubs = p.serverSubs || [];
+  if (subs.length || osubs.length) {
     rows.push(`<div class="tracks-head">Subtitles</div>`);
-    rows.push(`<button class="tracks-item${p.subShown == null ? " on" : ""}" data-kind="sub" data-idx="off">Off</button>`);
+    rows.push(`<button class="tracks-item${p.subShown == null && !p.osubShown ? " on" : ""}" data-kind="sub" data-idx="off">Off</button>`);
     for (const s of subs) {
       const on = p.subShown === s.index;
       const tag = s.kind === "image" ? " · burn-in" : "";
       rows.push(`<button class="tracks-item${on ? " on" : ""}" data-kind="sub" data-idx="${s.index}">${escapeHtml(s.label || "Subtitle " + (s.index + 1))}${tag}</button>`);
     }
+    // Online subtitles (OpenSubtitles, fetched only when picked).
+    for (const o of osubs) {
+      rows.push(`<button class="tracks-item${p.osubShown === o.lang ? " on" : ""}" data-kind="osub" data-idx="${escapeHtml(o.lang)}">${escapeHtml(o.label || o.lang)} · online</button>`);
+    }
+    if (p.osubShown) rows.push(`<button class="tracks-item" data-kind="osubnext" data-idx="${escapeHtml(p.osubShown)}">Try another subtitle</button>`);
   }
   menu.innerHTML = rows.join("") || `<div class="tracks-head">No alternate tracks</div>`;
 }
@@ -5877,6 +5884,7 @@ function selectDiskSub(idx) {
   if (!p || p.mode !== "disk") return;
   if (idx === "off") {
     for (const t of el.video.textTracks) t.mode = "disabled";
+    p.osubShown = null;
     const wasImage = p.diskSel && Number.isFinite(p.diskSel.sub);
     p.subShown = null;
     closeDiskTracksMenu();
@@ -5890,6 +5898,8 @@ function selectDiskSub(idx) {
   const track = (p.subtitleTracks || []).find(s => s.index === n);
   if (!track) return;
   if (track.kind === "text") {
+    p.osubShown = null;
+    for (const t of el.video.textTracks) t.mode = "disabled";
     el.video.querySelectorAll("track[data-disk]").forEach(te => {
       if (te.track) te.track.mode = (Number(te.dataset.subIndex) === n) ? "showing" : "disabled";
     });
@@ -5904,6 +5914,52 @@ function selectDiskSub(idx) {
     closeDiskTracksMenu();
     play(p.mode, p.item, p.label, p.ext, undefined, sel);
   }
+}
+
+// One more OpenSubtitles download for the next-ranked release (only on this tap).
+async function tryAnotherDiskSub(lang) {
+  const p = state.playing;
+  const o = p && (p.serverSubs || []).find(x => x.lang === lang);
+  if (!o) return;
+  closeDiskTracksMenu();
+  toast("Getting another subtitle…", 2000);
+  let out = null;
+  try {
+    const r = await fetch(o.url.replace(/\/([a-z]{2})\.vtt/, "/$1/next"), { method: "POST", credentials: "same-origin" });
+    out = await r.json().catch(() => null);
+  } catch {}
+  if (state.playing !== p) return;
+  if (!out || !out.ok) { toast(out && out.exhausted ? "No other subtitle available" : ((out && out.error) || "Couldn't fetch another subtitle"), 3000); return; }
+  el.video.querySelectorAll("track[data-osub]").forEach(t => t.remove());
+  const tr = document.createElement("track");
+  tr.kind = "subtitles"; tr.label = o.label || lang; tr.srclang = lang;
+  tr.src = o.url + (o.url.includes("?") ? "&" : "?") + "v=" + Date.now();
+  tr.dataset.osub = "1";
+  el.video.appendChild(tr);
+  tr.track.mode = "showing";
+}
+
+async function selectDiskOnlineSub(lang) {
+  const p = state.playing;
+  const o = p && (p.serverSubs || []).find(x => x.lang === lang);
+  if (!o) return;
+  closeDiskTracksMenu();
+  let ok = false;
+  try { ok = (await fetch(o.url, { credentials: "same-origin" })).ok; } catch {}
+  if (state.playing !== p) return;
+  if (!ok) {
+    p.serverSubs = p.serverSubs.filter(x => x.lang !== lang);
+    setupDiskTracksUI();
+    toast("No subtitles found", 2500);
+    return;
+  }
+  for (const t of el.video.textTracks) t.mode = "disabled";
+  el.video.querySelectorAll("track[data-osub]").forEach(t => t.remove());
+  const tr = document.createElement("track");
+  tr.kind = "subtitles"; tr.label = o.label || lang; tr.srclang = lang; tr.src = o.url; tr.dataset.osub = "1";
+  el.video.appendChild(tr);
+  tr.track.mode = "showing";
+  p.subShown = null; p.osubShown = lang;
 }
 
 function tryAlternateFormat() {
@@ -8134,6 +8190,8 @@ if (el.playerTracksMenu) el.playerTracksMenu.onclick = (e) => {
   e.stopPropagation();
   if (btn.dataset.kind === "audio") selectDiskAudio(Number(btn.dataset.idx));
   else if (btn.dataset.kind === "sub") selectDiskSub(btn.dataset.idx);
+  else if (btn.dataset.kind === "osub") selectDiskOnlineSub(btn.dataset.idx);
+  else if (btn.dataset.kind === "osubnext") tryAnotherDiskSub(btn.dataset.idx);
 };
 el.playerQuality.onclick = (e) => { e.stopPropagation(); toggleQualityMenu(); };
 if (el.playerAudio) el.playerAudio.onclick = (e) => { e.stopPropagation(); toggleAudioMenu(); };

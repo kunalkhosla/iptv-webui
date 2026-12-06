@@ -13536,29 +13536,110 @@ async function subtitleTmdb(mode, id) {
   if (mode === "movie" && entry.tmdb_kind === "series") return null;
   return entry;
 }
-app.get("/api/subtitles/:mode(movie|series)/:id(\\d{1,12})", async (req, res, next) => {
+// Disk titles: the id is a movie file, an episode file, or a series-group tile
+// (+ ?season=&episode=). Subtitles are keyed by TMDB id (+ S/E), not the
+// sha1-derived Disk id, so a rescan or a second tenant never refetches.
+function diskSubtitleRef(req, rawId) {
+  const ix = getIndexesFor(req.account || currentAccount()).disk;
+  const num = Number(rawId);
+  const m = ix?.meta?.get(num);
+  if (!m) return null;
+  if (m.isSeriesGroup) {
+    const season = Number(req.query.season), episode = Number(req.query.episode);
+    if (!Number.isInteger(season) || !Number.isInteger(episode)) return null;
+    if (!m.episodes?.some((e) => e.season === season && e.episodeNum === episode)) return null;
+    return { itemId: num, item: ix.byId.get(num), series: true, season, episode };
+  }
+  for (const [gid, g] of ix.meta) {
+    if (!g.isSeriesGroup) continue;
+    const ep = g.episodes?.find((e) => Number(e.id) === num);
+    if (ep) return { itemId: Number(gid), item: ix.byId.get(Number(gid)), series: true, season: ep.season, episode: ep.episodeNum };
+  }
+  return { itemId: num, item: ix.byId.get(num), series: false };
+}
+// Subtitle context for a Disk ref from a TMDB entry; null without a usable match.
+function diskSubtitleCtx(ref, entry) {
+  if (!entry || entry.source !== "tmdb" || !entry.tmdb_id) return null;
+  if (ref.series) return entry.tmdb_kind === "series" ? { mode: "tmdbseries", id: entry.tmdb_id, season: ref.season, episode: ref.episode } : null;
+  return entry.tmdb_kind === "series" ? null : { mode: "tmdbmovie", id: entry.tmdb_id };
+}
+async function diskSubtitleTmdb(ref) {
+  if (!ref.item) return null;
+  return ensureTmdbForItem("disk", String(ref.itemId), { name: ref.item.name, year: ref.item.year, lang: isoLangForItem(ref.item), forcedKind: ref.item.isSeriesGroup ? "series" : undefined });
+}
+const diskSubtitleUrls = (rawId, ctx, ref) => subtitleSvc.listLangs(ctx).map((lang) => ({ lang, label: subtitleSvc.LANGS[lang], url: `/api/subtitles/disk/${rawId}/${lang}.vtt${ref.item?.isSeriesGroup && ref.itemId === Number(rawId) ? `?season=${ref.season}&episode=${ref.episode}` : ""}`, cached: subtitleSvc.isCached({ ...ctx, lang }) }));
+app.get("/api/subtitles/:mode(movie|series|disk)/:id(\\d{1,17})", async (req, res, next) => {
   try {
-    const c = subtitleCtx(req, req.params.mode, req.params.id);
-    const entry = c && TMDB_API_KEY && subtitleSvc.enabled() ? await subtitleTmdb(c.mode, c.id) : null;
-    const list = entry ? subtitleEntries(c) : [];
+    let list = [];
+    if (req.params.mode === "disk") {
+      const ref = diskSubtitleRef(req, req.params.id);
+      if (ref && TMDB_API_KEY && subtitleSvc.enabled() && await kidPlayAllowed(req, "disk", req.params.id, "")) {
+        const ctx = diskSubtitleCtx(ref, await diskSubtitleTmdb(ref));
+        if (ctx) list = diskSubtitleUrls(req.params.id, ctx, ref);
+      }
+    } else if (/^\d{1,12}$/.test(req.params.id)) {
+      const c = subtitleCtx(req, req.params.mode, req.params.id);
+      const entry = c && TMDB_API_KEY && subtitleSvc.enabled() ? await subtitleTmdb(c.mode, c.id) : null;
+      list = entry ? subtitleEntries(c) : [];
+    }
     res.set("Cache-Control", list.length ? "private, max-age=300" : "no-store");
     res.json(list);
   } catch (e) { next(e); }
 });
-app.get("/api/subtitles/:mode(movie|series)/:id(\\d{1,12})/:lang(en|hi).vtt", async (req, res, next) => {
+const ISO3_TO_2 = { eng: "en", hin: "hi", heb: "he", spa: "es", fra: "fr", fre: "fr", deu: "de", ger: "de", ita: "it", por: "pt", rus: "ru", jpn: "ja", kor: "ko", zho: "zh", chi: "zh", tam: "ta", tel: "te", ara: "ar", urd: "ur", pan: "pa", tur: "tr", fas: "fa", per: "fa" };
+// What the subtitle ranking needs beyond the TMDB id: whether the listing is a
+// dub (audio language differs from the title's original), and the runtime.
+function subtitleHints({ audioLang, entry, runtimeSecs }) {
+  const orig = entry && entry.original_language || null;
+  return { dubbed: !!(audioLang && orig && audioLang !== orig), runtimeSecs: runtimeSecs > 0 ? runtimeSecs : null };
+}
+// -> { c, entry, hints } or null (no such title / no TMDB match / not allowed).
+async function resolveSubtitleReq(req) {
+  if (req.params.mode === "disk") {
+    const ref = diskSubtitleRef(req, req.params.id);
+    if (!ref || !(await kidPlayAllowed(req, "disk", req.params.id, ""))) return null;
+    const entry = await diskSubtitleTmdb(ref);
+    const c = diskSubtitleCtx(ref, entry);
+    if (!c) return null;
+    const m = getIndexesFor(req.account || currentAccount()).disk?.meta?.get(Number(req.params.id));
+    const audioLang = ISO3_TO_2[String(m?.audioTracks?.[0]?.lang || "").toLowerCase()] || null;
+    return { c, entry, hints: subtitleHints({ audioLang, entry, runtimeSecs: m && !m.isSeriesGroup ? m.durationSecs : null }) };
+  }
+  if (!/^\d{1,12}$/.test(req.params.id)) return null;
+  const c = subtitleCtx(req, req.params.mode, req.params.id);
+  if (!c) return null;
+  const entry = await subtitleTmdb(c.mode, c.id);
+  if (!entry) return null;
+  const item = indexes[c.mode]?.byId.get(Number(c.id));
+  const runtimeSecs = c.mode === "movie" ? (panelDurationSecsCached("movie", c.id) || Number(entry.runtime) * 60 || null) : null;
+  return { c, entry, hints: subtitleHints({ audioLang: isoLangForItem(item), entry, runtimeSecs }) };
+}
+app.get("/api/subtitles/:mode(movie|series|disk)/:id(\\d{1,17})/:lang(en|hi).vtt", async (req, res, next) => {
   try {
     const none = () => { res.set("Cache-Control", "no-store"); return res.status(404).json({ error: "no subtitles" }); };
-    const c = subtitleCtx(req, req.params.mode, req.params.id);
-    if (!c) return none();
-    const entry = await subtitleTmdb(c.mode, c.id);
-    if (!entry) return none();
-    const file = await subtitleSvc.getVtt({ ...c, lang: req.params.lang, tmdbId: entry.tmdb_id, year: entry.year });
+    const r = await resolveSubtitleReq(req);
+    if (!r) return none();
+    const file = await subtitleSvc.getVtt({ ...r.c, lang: req.params.lang, tmdbId: r.entry.tmdb_id, year: r.entry.year, hints: r.hints });
     if (!file) return none();
-    res.set("Cache-Control", "private, max-age=86400");
+    res.set("Cache-Control", "no-store");
     res.type("text/vtt; charset=utf-8");
     res.sendFile(path.resolve(file));
   } catch (e) {
     if (e && e.busy) { res.set({ "Retry-After": String(e.retryAfter || 10), "Cache-Control": "no-store" }); return res.status(503).json({ error: "busy" }); }
+    next(e);
+  }
+});
+// "Try another subtitle": one more OpenSubtitles download for the next-ranked
+// release; the client then re-fetches the same .vtt URL. Never automatic.
+app.post("/api/subtitles/:mode(movie|series|disk)/:id(\\d{1,17})/:lang(en|hi)/next", async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    const r = await resolveSubtitleReq(req);
+    if (!r) return res.status(404).json({ ok: false, error: "no subtitles" });
+    const out = await subtitleSvc.tryNext({ ...r.c, lang: req.params.lang, tmdbId: r.entry.tmdb_id, year: r.entry.year, hints: r.hints });
+    res.status(out.ok || out.exhausted ? 200 : 409).json(out);
+  } catch (e) {
+    if (e && e.busy) { res.set({ "Retry-After": String(e.retryAfter || 10) }); return res.status(503).json({ ok: false, error: "busy" }); }
     next(e);
   }
 });
@@ -18990,6 +19071,7 @@ app.get("/api/stream/:mode(live|movie|series|disk)/:id.:ext", async (req, res) =
       audioTracks,
       subtitleTracks,
       subtitleUrls,
+      subtitles: streamSubtitles(req),
       selectedAudio: selAudioIdx,
     });
   }
@@ -19162,6 +19244,13 @@ app.get("/api/stream/:mode(live|movie|series|disk)/:id.:ext", async (req, res) =
 function streamSubtitles(req) {
   try {
     const mode = req.params.mode;
+    if (mode === "disk") {
+      if (!subtitleSvc.enabled()) return [];
+      const ref = diskSubtitleRef(req, req.params.id);
+      if (!ref) return [];
+      const ctx = diskSubtitleCtx(ref, tmdbCache[`disk:${ref.itemId}`]);
+      return ctx ? diskSubtitleUrls(req.params.id, ctx, ref) : [];
+    }
     if (mode !== "movie" && mode !== "series") return [];
     const id = mode === "series" ? String(req.query.series ?? "") : req.params.id;
     if (!/^\d{1,12}$/.test(id)) return [];
