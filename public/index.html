@@ -25,6 +25,8 @@
 <script defer src="/extras.js"></script>
 <script defer src="/sports.js"></script>
 <script defer src="/remote.js"></script>
+<script defer src="/lists.js"></script>
+<script defer src="/details.js"></script>
 </head>
 <body>
 <div id="error-banner" hidden role="alert"></div>
@@ -108,6 +110,10 @@
       <div class="settings-section-title">Library</div>
       <button class="settings-item" data-action="filter">
         <span>Region / language filter…</span>
+      </button>
+      <button class="settings-item" data-action="my-lists">
+        <span>My lists…</span>
+        <span class="settings-hint">Named lists and the play queue</span>
       </button>
       <button class="settings-item" data-action="refine">
         <span>Refine For You…</span>
@@ -306,6 +312,8 @@
         <span id="player-title"></span>
         <button id="player-favorite" title="Favorite this item" aria-label="Favorite">★</button>
         <button id="player-mylist" title="Add to Watch Later" aria-label="Watch Later">+</button>
+        <button id="player-queue" type="button" title="Play queue" hidden>Queue</button>
+        <button id="player-details" type="button" title="More details" aria-label="More details">Info</button>
         <button id="player-cc" title="Subtitles" hidden>CC</button>
         <span class="player-tracks-wrap">
           <button id="player-tracks" title="Audio & subtitles" aria-label="Audio and subtitles" hidden>Audio</button>
@@ -349,6 +357,7 @@
             <button id="series-play-btn" type="button" class="act-primary series-play-btn">▸ Play</button>
             <button id="series-trailer-btn" type="button" class="act-ghost series-trailer-btn" hidden>▸ Trailer</button>
             <button id="series-mylist-btn" type="button" class="act-ghost series-mylist-btn" title="Add to Watch Later">+ Watch Later</button>
+            <button id="series-lists-btn" type="button" class="act-ghost series-lists-btn" title="Lists, queue and send">Lists…</button>
             <button id="series-thumb-up-btn" type="button" class="act-icon series-thumb-btn" title="More like this" aria-label="More like this"></button>
             <button id="series-thumb-down-btn" type="button" class="act-icon series-thumb-btn" title="Not for me" aria-label="Not for me"></button>
             <span class="series-poster-menu-wrap" id="series-disk-btn-wrap" hidden>

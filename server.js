@@ -8867,7 +8867,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   // The profile's own lists marked "show on Home" (docs/LISTS.md), one rail each.
   for (const l of userState.lists || []) {
     if (!l.home) continue;
-    const r = userRail(l.name, `__list-${l.id}`, l.items.filter((e) => e.mode === mode).map((e) => e.id));
+    const r = userRail(l.name, `__rail-list-${l.id}`, l.items.filter((e) => e.mode === mode).map((e) => e.id));
     if (r) rails.push(r);
   }
 

@@ -89,11 +89,11 @@ test("lists + queue API", { timeout: 90_000 }, async (t) => {
 
   // A list marked for Home is a rail; the rail's See all works.
   const home = (await j("/api/home/movie")).body;
-  const rail = home.rails.find((r) => r.category_id === `__list-${id}`);
+  const rail = home.rails.find((r) => r.category_id === `__rail-list-${id}`);
   assert.equal(rail.title, "Friday night");
   assert.deepEqual(rail.items.map((i) => i.id), [101, 102]);
-  assert.deepEqual((await j(`/api/home/movie?rail=__list-${id}`)).body.rails[0].items.map((i) => i.id), [101, 102]);
-  assert.ok(!home.rails.some((r) => r.category_id === `__list-${second.id}`), "lists stay off Home until asked");
+  assert.deepEqual((await j(`/api/home/movie?rail=__rail-list-${id}`)).body.rails[0].items.map((i) => i.id), [101, 102]);
+  assert.ok(!home.rails.some((r) => r.category_id === `__rail-list-${second.id}`), "lists stay off Home until asked");
 
   // Server-owned: not in bootstrap, not touched by the whole-state PUT.
   const boot = (await j("/api/bootstrap")).body;

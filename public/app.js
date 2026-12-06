@@ -3746,6 +3746,8 @@ function channelCard(s, opts = {}) {
   const cardMode = opts.mode || (state.view === "collection" ? state.collectionMode : state.mode);
   const variant = cardMode === "live" ? "live" : "poster";
   card.className = `channel ${variant}`;
+  // Long-press / right-click lists menu (lists.js) reads these.
+  if (cardMode !== "live") { card.dataset.vmode = cardMode; card.dataset.vid = String(s.id); card._item = s; }
   // Tooltip carries the full provenance so a user can hover any card
   // and answer "why is this on my home?". Rail name + tag list +
   // category name when known.
@@ -9016,6 +9018,7 @@ for (const item of el.settingsMenu.querySelectorAll(".settings-item")) {
     else if (action === "refine") openRefineModal();
     else if (action === "notify-list") openNotifyList();
     else if (action === "match-alerts") openMatchAlerts();
+    else if (action === "my-lists") openMyLists();
     else if (action === "refresh") el.refresh.click();
     else if (action === "logout") logout();
     else if (action === "panel-config") openPanelConfigModal();
@@ -9459,6 +9462,8 @@ el.video.addEventListener("seeking", () => { if (state.playing) state.playing._e
 el.video.addEventListener("ended", () => {
   if (state.playing && state.playing.catchup) { continueCatchup(); return; }
   sendProgress();
+  // The play queue goes first, ahead of the next episode (lists.js).
+  if (typeof queueOnEnded === "function" && queueOnEnded()) return;
   // Series autoplay: when an episode finishes and there's a next one,
   // advance to it automatically (mirrors the Android TV behavior).
   // Movies / live fall through and just keep the saved progress.
