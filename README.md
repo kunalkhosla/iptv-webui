@@ -73,6 +73,10 @@ the features marked "owner only", work only for the owner's panel account.
 | New trailers | Recently released library titles with a trailer |
 | For You | AI taste picks and "Refine For You" thumbs. Needs a Claude subscription token or an API key ([AI backend](docs/AI_BACKEND.md)); rebuilt nightly |
 | Search | Titles, guide programmes, and people (actors and directors, typos tolerated). [PERSON_SEARCH](docs/PERSON_SEARCH.md). A natural-language fallback needs the AI key |
+| Ask Khouch | Plain-language discovery with a reason per title and follow-ups. [DISCOVER](docs/DISCOVER.md) |
+| Swipe to teach | Yes / No / Seen it on well-chosen posters; feeds For You |
+| Worth it? | A short spoiler-free AI note per title, with what to know before watching with kids |
+| Surprise trailers | Cached trailers back to back, picked for the profile |
 | One tile per title | Language and quality copies are grouped, with a "Watch in" picker in the apps. [VARIANTS](docs/VARIANTS.md) |
 | Movie night | Owner only. Three picks for the profiles that are watching; no AI call. [MOVIE_NIGHT](docs/MOVIE_NIGHT.md) |
 | Title links | `/open/<movie, series, disk or live>/<id>` opens a page and never auto-plays. [OPEN_LINKS](docs/OPEN_LINKS.md) |

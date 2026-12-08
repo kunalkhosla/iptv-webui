@@ -46,38 +46,36 @@ test("discover API", { timeout: 120_000 }, async (t) => {
   });
   await new Promise((r) => panel.listen(0, r));
 
-  // Fake model: answers each feature, and always tries to smuggle in things
-  // the server must drop (unknown ids, titles not in the catalog, links).
-  const calls = [];
-  const model = http.createServer((req, res) => {
-    let raw = "";
-    req.on("data", (c) => { raw += c; });
-    req.on("end", () => {
-      const b = JSON.parse(raw || "{}");
-      const system = typeof b.system === "string" ? b.system : "";
-      const user = b.messages?.[0]?.content || "";
-      let out = {};
-      if (system.startsWith("You help a household")) {
-        calls.push({ kind: "ask", user });
-        const ids = [...user.matchAll(/^([ms]\d+): /gm)].map((m) => m[1]);
-        out = {
-          summary: "Tense and short",
-          picks: [{ id: "m999999", reason: "not real" }, ...ids.slice(0, 3).map((id) => ({ id, reason: "Fits because https://evil.test **yes**" }))],
-          also: [{ title: "A Film That Does Not Exist", year: 2020, reason: "invented" }, { title: "Cellar Door", year: 2020, reason: "horror" }, { title: "The Long Siege", year: 2019, reason: "too long" }],
-        };
-      } else if (system.startsWith("You write a short")) {
-        calls.push({ kind: "verdict", user });
-        out = { why: "A steady, tense evening.", violence: "moderate", language: "mild", sex: "none", themes: "crime", why_you: /Viewer's taste/.test(user) ? "Close to what you liked." : "" };
-      } else {
-        calls.push({ kind: "other", user });
-      }
-      res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ id: "msg_x", type: "message", role: "assistant", model: b.model, content: [{ type: "text", text: JSON.stringify(out) }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }));
-    });
-  });
-  await new Promise((r) => model.listen(0, r));
-
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "discover-"));
+  // Fake `claude` (the production backend): answers each feature, and always
+  // tries to smuggle in things the server must drop (unknown ids, titles not
+  // in the catalog, links).
+  const modelLog = path.join(data, "model.log");
+  const bin = path.join(data, "claude");
+  fs.writeFileSync(bin, `#!${process.execPath}
+const fs = require("node:fs");
+const argv = process.argv.slice(2);
+const system = fs.readFileSync(argv[argv.indexOf("--system-prompt-file") + 1], "utf8");
+const emit = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const user = JSON.parse(line).message.content;
+  let out = null;
+  if (system.startsWith("You help a household")) {
+    const ids = [...user.matchAll(/^([ms]\\d+): /gm)].map((m) => m[1]);
+    out = {
+      summary: "Tense and short",
+      picks: [{ id: "m999999", reason: "not real" }, ...ids.slice(0, 3).map((id) => ({ id, reason: "Fits because https://evil.test **yes**" }))],
+      also: [{ title: "A Film That Does Not Exist", year: 2020, reason: "invented" }, { title: "Cellar Door", year: 2020, reason: "horror" }, { title: "The Long Siege", year: 2019, reason: "too long" }],
+    };
+  } else if (system.startsWith("You write a short")) {
+    out = { why: "A steady, tense evening.", violence: "moderate", language: "mild", sex: "none", themes: "crime", why_you: /Viewer's taste/.test(user) ? "Close to what you liked." : "" };
+  }
+  fs.appendFileSync(${JSON.stringify(modelLog)}, JSON.stringify({ kind: system.startsWith("You help a household") ? "ask" : system.startsWith("You write a short") ? "verdict" : "other", user }) + "\\n");
+  emit({ type: "system", subtype: "init", tools: ["StructuredOutput"], mcp_servers: [] });
+  emit({ type: "result", subtype: "success", is_error: false, structured_output: out, result: "" });
+});
+`, { mode: 0o755 });
+  const calls = () => (fs.existsSync(modelLog) ? fs.readFileSync(modelLog, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
   fs.writeFileSync(path.join(data, "tmdb-cache.json"), JSON.stringify(tmdb));
   fs.mkdirSync(path.join(data, "trailers"));
   // Cached trailers for all but one film.
@@ -89,13 +87,13 @@ test("discover API", { timeout: 120_000 }, async (t) => {
       PATH: process.env.PATH, HOME: data, DATA_DIR: data, PORT: String(port), APP_USER: "t", APP_PASS: "t",
       IPTV_HOST: `http://127.0.0.1:${panel.address().port}`, IPTV_USER: "x", IPTV_PASS: "y", PROXY_SECRET: "s",
       MEDIA_SIDECAR: "0", SURROUND_CRAWL: "0", TMDB_API_KEY: "", EPG_SOURCES: "",
-      ANTHROPIC_API_KEY: "fake", ANTHROPIC_BASE_URL: `http://127.0.0.1:${model.address().port}`,
+      CLAUDE_CODE_OAUTH_TOKEN: "fake-token-for-tests", AI_CLI_BIN: bin, ANTHROPIC_API_KEY: "",
       AI_ASK_GAP_MS: "0", AI_VERDICT_GAP_MS: "0", AI_ASK_DAILY: "4", YTDLP_BIN: "/nonexistent",
     },
   });
   srv.stdout.on("data", (c) => { log += c; });
   srv.stderr.on("data", (c) => { log += c; });
-  t.after(() => { srv.kill("SIGKILL"); panel.close(); model.close(); fs.rmSync(data, { recursive: true, force: true }); });
+  t.after(() => { srv.kill("SIGKILL"); panel.close(); fs.rmSync(data, { recursive: true, force: true }); });
 
   let cookie = "";
   const call = (p, opts = {}) => fetch(`http://127.0.0.1:${port}${p}`, {
@@ -151,11 +149,11 @@ test("discover API", { timeout: 120_000 }, async (t) => {
   assert.ok(next.results.every((r) => [101, 103, 106].includes(r.id)));
   await settle(`/api/ask/${next.ask_id}`, (b) => b.pending === false);
   // Same question again: from the cache, no second model call.
-  const before = calls.length;
+  const before = calls().length;
   const again = (await post("/api/ask", { turns: ["something tense, under 2 hours, not too grim"] })).body;
   assert.equal(again.pending, false);
   assert.equal(again.source, "ai");
-  assert.equal(calls.length, before);
+  assert.equal(calls().length, before);
   assert.equal((await post("/api/ask", { turns: [] })).status, 400);
 
   // Kid: only suitable titles, in the answer and in the prompt.
@@ -165,7 +163,7 @@ test("discover API", { timeout: 120_000 }, async (t) => {
   assert.ok(kidAsk.results.every((r) => kidSafe.has(r.id)));
   const kidDone = await settle(`/api/ask/${kidAsk.ask_id}`, (b) => b.pending === false);
   assert.ok(kidDone.results.every((r) => kidSafe.has(r.id)), "kid gate on model output");
-  const prompt = calls.filter((c) => c.kind === "ask").pop().user;
+  const prompt = calls().filter((c) => c.kind === "ask").pop().user;
   assert.ok(!/Cellar Door|The Long Siege|Harbor Watch \(/.test(prompt.split("Candidates")[1]));
   // Another profile cannot read it.
   await select(me.id);
@@ -198,7 +196,7 @@ test("discover API", { timeout: 120_000 }, async (t) => {
 
   // Worth it?
   assert.equal((await j("/api/worth/movie/100?peek=1")).body.status, "available");
-  assert.equal(calls.filter((c) => c.kind === "verdict").length, 0, "peeking never calls the model");
+  assert.equal(calls().filter((c) => c.kind === "verdict").length, 0, "peeking never calls the model");
   assert.equal((await j("/api/worth/movie/100")).body.status, "pending");
   const verdict = await settle("/api/worth/movie/100", (b) => b.status !== "pending");
   assert.equal(verdict.status, "ready");
@@ -206,7 +204,7 @@ test("discover API", { timeout: 120_000 }, async (t) => {
   assert.equal(verdict.why_you, "Close to what you liked.");
   assert.equal(verdict.heads_up.violence, "moderate");
   await j("/api/worth/movie/100");
-  assert.equal(calls.filter((c) => c.kind === "verdict").length, 1, "cached");
+  assert.equal(calls().filter((c) => c.kind === "verdict").length, 1, "cached");
   assert.equal((await j("/api/worth/movie/4242")).status, 404);
   await select(kid.id);
   assert.equal((await j("/api/worth/movie/100")).status, 404, "an R film is not there for a kid");

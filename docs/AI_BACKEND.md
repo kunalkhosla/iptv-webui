@@ -22,7 +22,8 @@ models, back-off state, last error).
 
 For You (twice a day and "Save & refresh"), themed rails (twice a week),
 Tonight (nightly), EPG title cleaning, natural-language search (cached per
-query) and `/api/assistant`.
+query), `/api/assistant`, and Ask Khouch and "Worth it?" (batch model;
+[DISCOVER](DISCOVER.md)).
 
 ## Lock-down
 
@@ -47,7 +48,8 @@ queries.
 ## Quota and failures
 
 At most two processes, one of them for background work, niced. Hourly caps:
-90 search translations, 60 assistant conversations. EPG title cleaning runs
+90 search translations, 60 assistant conversations, 60 Ask questions, 80
+"Worth it?" notes (the last two also have daily caps, see DISCOVER). EPG title cleaning runs
 at most once a day. An auth failure pauses the AI features for an hour, a
 usage limit until its reset time; search falls back to plain matching, rails
 keep their last build and the assistant apologises. Reasons are logged with
