@@ -4081,6 +4081,10 @@ body.filter-open #scrim { opacity: 1; pointer-events: auto; }
 .hist-eps[hidden] { display: none; }
 .hist-ep { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; font-size: 12px; color: var(--fg-dim); }
 .hist-clear { margin-top: 14px; }
+.wk-row { display: flex; gap: 12px; align-items: flex-start; width: 100%; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 10px 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.wk-poster { flex-basis: 52px; }
+.wk-info { min-width: 0; }
+.wk-title { font-weight: 600; font-size: 14px; }
 .x-playsome { width: min(560px, 100%); }
 .ps-card { display: flex; gap: 16px; }
 .ps-poster { flex: 0 0 120px; }

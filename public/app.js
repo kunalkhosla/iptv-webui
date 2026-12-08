@@ -1959,6 +1959,8 @@ function renderRails() {
         blurb: r.blurb || null,
         snoozable: r.snoozable,
         hideable: r.title === "Continue Watching",
+        // The picks have their own screen (all 8, reasons, refresh).
+        onSeeAll: r.category_id === "__rail-weekly-picks" && typeof openWeeklyPicks === "function" ? openWeeklyPicks : null,
         // Chip filters can thin the list; the numbers stay the server's.
         numbered: !!r.numbered,
       }));

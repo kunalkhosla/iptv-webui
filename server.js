@@ -604,7 +604,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const { entryKind } = require("./lib/new-trailers");
 const { createLazyGate, pickLogo, logoImageLangs, logoUnchecked, logoUrl, logoBackfillCandidates, applyLogo } = require("./lib/title-logos");
-const { createEligibilityMemo, looksLikeRelease, logoTier, rankByLogo } = require("./lib/hero-pick");
+const { createEligibilityMemo, heroEligible, looksLikeRelease, logoTier, rankByLogo } = require("./lib/hero-pick");
 const heroEligibleMemo = createEligibilityMemo();
 const { pickTrailerKey, selectNewTrailers, backfillCandidates, applyReleaseInfo, buildTrailerKeyIndex, trailerKeyAllowed } = require("./lib/new-trailers");
 // Last good get_vod_info / get_series_info per title, for stale-if-error
@@ -8602,6 +8602,36 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     if (soonTiles.length >= 4) rails.push({ title: "Starting soon", total: soonTiles.length, items: soonTiles });
   }
 
+  // Weekly picks + New for you (docs/WEEKLY_PICKS.md): this profile's own,
+  // gated again inside the helpers.
+  const weekly = activeProfile && (mode === "movie" || mode === "series") && isOwnerAccount(currentAccount()) ? activeProfile : null;
+  const weeklyShown = new Set();
+  let hasNewForYou = false;
+  if (weekly) {
+    try {
+      const picks = weeklyPicksFor(weekly).filter((x) => x.mode === mode)
+        .map((x) => {
+          const tile = tileFor(x.s, null);
+          if (tile && x.reason) tile.pickReason = x.reason;
+          return tile;
+        })
+        .filter((t) => t && !isKidBlocked(t));
+      for (const t of picks) weeklyShown.add(String(t.id));
+      if (picks.length) rails.push({ title: "Weekly picks for you", category_id: "__rail-weekly-picks", total: picks.length, items: picks });
+      const fresh = newForYouFor(weekly, mode, weeklyShown)
+        .map((x) => {
+          const tile = tileFor(x.s, null);
+          if (tile) tile.pickReason = x.reason;
+          return tile;
+        })
+        .filter((t) => t && !isKidBlocked(t));
+      if (fresh.length >= 4) {
+        hasNewForYou = true;
+        rails.push({ title: "New for you", category_id: "__rail-new-for-you", total: fresh.length, items: fresh.slice(0, 24), _all: fresh });
+      }
+    } catch (e) { console.warn(`[home] weekly rails: ${e.message}`); }
+  }
+
   // For You — AI taste picks from the nightly rebuildTasteProfiles()
   // job (absent until the job has run, i.e. whenever AI is off
   // isn't configured). Picks were kid-gated at build time, but the
@@ -8646,7 +8676,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
           if (tile && reason) tile.pickReason = reason;
           return tile;
         })
-        .filter((t) => t && !isKidBlocked(t));
+        .filter((t) => t && !isKidBlocked(t) && !weeklyShown.has(String(t.id)));
       if (fyTiles.length >= 4) {
         // "Tonight's pick" — the 3 best-fitting picks as their own
         // short rail, so "just give me something" is one glance away
@@ -8751,14 +8781,16 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     rails.push(...out);
   }
 
-  // Recently Added — items whose panel-side `added` timestamp falls
+  // Recently Added — only without "New for you" (which ranks the arrivals for
+  // this profile instead of listing everything). Items whose panel-side `added`
+  // timestamp falls
   // within the last RECENTLY_ADDED_DAYS. Surfaces what's new this week
   // so the household has a "anything new tonight?" answer without
   // crawling the catalog. Live is skipped (channels don't churn like
   // VOD does). Applies the same kid + title-language guards as the
   // user-curated rails. Hidden when empty (the panel batches drops,
   // so on quiet days the rail just doesn't show).
-  if (mode !== "live") {
+  if (mode !== "live" && !hasNewForYou) {
     const cutoffSec = Math.floor((Date.now() - RECENTLY_ADDED_DAYS * 86400000) / 1000);
     const recentTiles = [...indexes[mode].byId.values()]
       .map((s) => {
@@ -8928,6 +8960,22 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     if (r) rails.push(r);
   }
 
+  // This profile's themed shelves for the week (docs/WEEKLY_PICKS.md).
+  let hasShelves = false;
+  if (weekly) {
+    try {
+      weeklyShelvesFor(weekly, mode).forEach((sh, i) => {
+        const tiles = sh.streams.map((s) => tileFor(s, null)).filter((t) => t && !isKidBlocked(t));
+        if (tiles.length < weeklyLib.SHELF_MIN) return;
+        hasShelves = true;
+        rails.push({ title: sh.title, category_id: `__rail-shelf-${mode}-${i + 1}`, total: tiles.length, items: tiles });
+      });
+    } catch (e) { console.warn(`[home] shelves: ${e.message}`); }
+  }
+  // Hidden gems go here too, once the TMDB pool below is built.
+  const gemsSlot = rails.length;
+  let gemsRail = null;
+
   // Editorial rails — AI-proposed themed rails (weekly, household-level,
   // rebuildEditorialRails). Each pick is re-gated per viewing profile
   // exactly like For You; a rail with < 4 survivors is hidden. Only
@@ -8937,7 +8985,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   // account so member panels don't get owner ids mis-mapped onto them.
   // `seenEdTmdb` spans all editorial rails so one title can't repeat
   // across two of them.
-  if (isOwnerAccount(currentAccount())) {
+  if (isOwnerAccount(currentAccount()) && !hasShelves) {
     const seenEdTmdb = new Set();
     for (const er of (editorialRails.rails || [])) {
       if (er.mode !== mode) continue;
@@ -9203,12 +9251,26 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
         .filter(notTvMovie));
     }
 
-    // Long-tail discovery — high-quality stuff most people haven't
-    // heard of (low vote_count). Built last; the smart-block shuffle
-    // below may move it.
-    addRail("Hidden Gems", poolR
-      .filter(p => (p.t.rating || 0) >= 7 && (p.t.vote_count || 0) >= 50 && (p.t.vote_count || 0) < 500)
-      .filter(notTvMovie));
+    // Hidden gems — highly rated titles nobody in the house has opened, a new
+    // set each week across languages (docs/WEEKLY_PICKS.md). Placed above the
+    // smart block, so it is not pushed here.
+    if (activeProfile && isOwnerAccount(currentAccount())) {
+      const opened = householdOpened(mode);
+      // The profile's category filter and the adult-category block.
+      // (Disk is the owner's own library: never language-filtered.)
+      const allowed = mode === "disk" ? () => true : weeklyGate(activeProfile, mode).passes;
+      const rated = new Set([...(userState.feedback?.down?.[mode] || []), ...(userState.feedback?.up?.[mode] || []), ...(userState.favorites?.[mode] || [])].map(String));
+      const gems = poolR
+        .filter((p) => weeklyLib.isGem(p.t) && notTvMovie(p) && allowed(p.s) && !isOpened(opened, p.s) && !rated.has(String(p.s.id))
+          && !hiddenTitle(mode, p.s.id) && !weeklyShown.has(String(p.s.id))
+          && heroEligibleMemo(`${mode}:${p.s.id}`, p.s, p.t))
+        .map((p) => ({ lang: p.t.original_language || "?", tile: p.tile }));
+      const picked = weeklyLib.rotateGems(gems, seededRng(`gems:${weeklySlot().key}:${req.profileId}:${mode}`))
+        .map((g) => g.tile);
+      if (picked.length >= weeklyLib.SHELF_MIN) {
+        gemsRail = { title: "Hidden gems", category_id: "__rail-hidden-gems", total: picked.length, items: picked.slice(0, 20), _all: picked };
+      }
+    }
 
     // Mood / occasion rails — deterministic rules over cached TMDB data (genres,
     // keywords, rating, votes, runtime, cert). Overlap with genre rails on
@@ -9271,6 +9333,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       .sort((a, b) => a.k - b.k).map(o => o.r);
     rails.push(...front, ...rest);
   }
+  if (gemsRail) rails.splice(gemsSlot, 0, gemsRail);
 
   // Per-category rails. Order: categories the profile actually plays
   // from first (by play count), then the rest in a seeded soft shuffle
@@ -11449,7 +11512,7 @@ function haNotifyServiceFor(r, profile) {
     fallback: process.env.HA_NOTIFY_SERVICE,
   });
 }
-async function sendHaNotify(service, title, message, tag, group = "khouch-reminders", link = "") {
+async function sendHaNotify(service, title, message, tag, group = "khouch-reminders", link = "", extra = {}) {
   const base = String(process.env.HA_URL || "").replace(/\/+$/, "");
   const token = process.env.HA_TOKEN;
   if (!base || !token || !service || !/^[a-z0-9_]+$/.test(service)) return false;
@@ -11458,7 +11521,7 @@ async function sendHaNotify(service, title, message, tag, group = "khouch-remind
     signal: AbortSignal.timeout(10_000),
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     // url = iOS, clickAction = Android companion app.
-    body: JSON.stringify({ title, message, data: { tag, group, ...(link ? { url: link, clickAction: link } : {}) } }),
+    body: JSON.stringify({ title, message, data: { tag, group, ...(link ? { url: link, clickAction: link } : {}), ...extra } }),
   });
   if (!r.ok) console.warn(`[reminders] HA notify ${service} -> HTTP ${r.status}`);
   return r.ok;
@@ -14788,6 +14851,501 @@ function scheduleEditorialRailsWeekly() {
     setTimeout(warm, 12 * 60 * 1000);
   }
 }
+
+// ── Weekly picks, themed shelves, New for you, Hidden gems ──────────────────
+// docs/WEEKLY_PICKS.md. One model call per profile per week (picks + shelves,
+// lib/ai.js buildWeeklySet), made in the background and persisted: browsing
+// only ever reads the last good set. New for you and Hidden gems are rules over
+// the cached TMDB data, no model call. Every id is gated again at render time.
+const weeklyLib = require("./lib/weekly-picks");
+const weeklySchedule = weeklyLib.parseSchedule(process.env.WEEKLY_PICKS_DAY, process.env.WEEKLY_PICKS_TIME);
+const weeklySlot = () => weeklyLib.currentSlot(zonedParts(), weeklySchedule);
+const weeklyFile = path.join(DATA_DIR, "weekly-picks.json");
+// { profiles: { id: { slot, generatedAt, picks, shelves, manual, fails, retryAt } }, pushed: { slot, services } }
+const weeklyStore = loadJsonStore(weeklyFile, "weekly-picks", (d) => !!d && !!d.profiles && typeof d.profiles === "object")
+  || { profiles: {}, pushed: { slot: "", services: [] } };
+function saveWeekly() {
+  try {
+    fs.writeFileSync(weeklyFile + ".tmp", JSON.stringify(weeklyStore));
+    fs.renameSync(weeklyFile + ".tmp", weeklyFile);
+  } catch (e) { console.warn(`[weekly] save failed: ${e.message}`); }
+}
+const seriesSeenFile = path.join(DATA_DIR, "series-first-seen.json");
+const seriesFirstSeen = loadJsonStore(seriesSeenFile, "series-first-seen", (d) => !!d && !!d.ids) || { seeded: false, ids: {} };
+let seriesFirstSeenIndex = null;
+// The owner catalog's series carry no "added" date: remember when each appeared.
+function noteSeriesFirstSeen() {
+  const ix = getIndexesFor(ownerAccount).series;
+  if (!ix?.ready || !ix.byId.size || seriesFirstSeenIndex === ix.byId) return;
+  seriesFirstSeenIndex = ix.byId;
+  if (!weeklyLib.noteFirstSeen(seriesFirstSeen, [...ix.byId.keys()].map(String))) return;
+  fs.promises.writeFile(seriesSeenFile + ".tmp", JSON.stringify(seriesFirstSeen))
+    .then(() => fs.promises.rename(seriesSeenFile + ".tmp", seriesSeenFile))
+    .catch((e) => console.warn(`[weekly] save series-first-seen failed: ${e.message}`));
+}
+
+const catalogGet = (ix, id) => ix.byId.get(id) ?? ix.byId.get(parseInt(id, 10)) ?? ix.byId.get(String(id));
+
+// What this profile has already played, finished or rejected in one mode:
+// catalog ids plus "t<tmdb>" so another copy of the title counts too. Series
+// progress is keyed by episode id, so series use the series-level records.
+function openedKeys(state, mode) {
+  const ids = [];
+  const strip = (k) => (String(k).startsWith(`${mode}:`) ? String(k).slice(mode.length + 1) : null);
+  if (mode !== "series") {
+    ids.push(...Object.keys(state.progress || {}).map(strip), ...(state.watched || []).map(strip),
+      ...(state.playLog || []).map((e) => strip(e.k)));
+  } else {
+    const epToSid = historyLib.episodeToSeries(state);
+    ids.push(...Object.keys(state.lastEpisode || {}), ...Object.keys(state.seriesDone || {}),
+      ...(state.playLog || []).filter((e) => e.k.startsWith("series:")).map((e) => e.sid ?? epToSid.get(e.k.slice(7))));
+  }
+  ids.push(...(state.recents?.[mode] || []));
+  const out = new Set();
+  for (const raw of ids) {
+    if (raw === null || raw === undefined) continue;
+    out.add(String(raw));
+    const t = catalogGet(indexes[mode], raw)?.tmdb_id;
+    if (t) out.add(`t${t}`);
+  }
+  return out;
+}
+const isOpened = (set, s) => set.has(String(s.id)) || (!!s.tmdb_id && set.has(`t${s.tmdb_id}`));
+
+// The same gates /api/home applies, for one profile + mode. Kid profiles are a
+// strict certificate allow-list (no unrated titles).
+function weeklyGate(profile, mode) {
+  const state = getProfileState(profile.id);
+  const ix = indexes[mode];
+  const own = state.filter?.groups?.[mode];
+  const keys = new Set(Array.isArray(own) && own.length ? own : state.filter?.groups?.live || []);
+  const onboarded = !!state.filter?.onboarded && keys.size > 0;
+  const cats = new Map(loadCategoriesFromDiskSync(mode).map((c) => [String(c.category_id), c.category_name]));
+  const catOk = new Set([...cats].filter(([, n]) => !onboarded || homeGroupKeysOf(n).some((k) => keys.has(k))).map(([id]) => id));
+  const langPass = onboarded ? makeTitleLangFilter(keys) : () => true;
+  const kidBlocked = makeKidsBlocker(profile);
+  const passes = (s) => (!cats.size || catOk.has(String(s.category_id)))
+    && langPass(s.name)
+    && !ADULT_NAME_RE.test(cats.get(String(s.category_id)) || "")
+    && !isLowQuality(s, cats.get(String(s.category_id)))
+    && !kidBlocked({ us_cert: effCert(tmdbCache[`${mode}:${s.id}`]) || null });
+  const hider = makeVariantHider(ix, passes, onboarded ? new Set([...keys].map((k) => LANG_TAG_TO_ISO[k]).filter(Boolean)) : null);
+  const hidden = historyLib.hiddenFilter(state.hidden, (m, id) => indexes[m]?.byId?.get(id)?.tmdb_id || null);
+  const opened = openedKeys(state, mode);
+  // Already judged either way (thumbs, favourites): not a discovery.
+  const rated = new Set([...(state.feedback?.down?.[mode] || []), ...(state.feedback?.up?.[mode] || []), ...(state.favorites?.[mode] || [])].map(String));
+  const now = Date.now();
+  const offerable = (s) => passes(s) && !hidden(mode, s.id) && !isOpened(opened, s) && !rated.has(String(s.id))
+    && !(state.seenSnooze?.[mode]?.[s.id] > now);
+  return {
+    ix, passes, offerable,
+    hiddenVariant: hider,
+    // The stream to offer for a stored id, or null.
+    resolve: (id) => {
+      const raw = catalogGet(ix, id);
+      const s = raw && hider.resolve(raw);
+      return s && offerable(s) ? s : null;
+    },
+  };
+}
+
+// A real film / show with a confident TMDB match: no episode or upload rips
+// (same filter as the hero).
+function weeklyReal(mode, s) {
+  const t = tmdbCache[`${mode}:${s.id}`];
+  return t && heroEligibleMemo(`${mode}:${s.id}`, s, t) ? t : null;
+}
+const tasteFacts = (t) => ({ lang: t.original_language, genres: t.genres || [], directors: t.directors, cast: t.cast });
+const weeklyTitle = (s, t) => t?.tmdb_title || cleanPanelTitle(s.name) || s.name;
+
+// What the profile liked or finished, newest first: the only titles a reason
+// may cite.
+function weeklySignal(profile) {
+  const state = getProfileState(profile.id);
+  // History from before a profile became a child's must not surface in reasons.
+  const kidBlocked = makeKidsBlocker(profile);
+  const per = {};
+  for (const mode of ["movie", "series"]) {
+    const ix = indexes[mode];
+    const rows = [];
+    const seen = new Set();
+    const disliked = new Set((state.feedback?.down?.[mode] || []).map(String));
+    const add = (id, liked) => {
+      const s = catalogGet(ix, id);
+      if (!s || seen.has(String(s.id)) || disliked.has(String(s.id))) return;
+      const t = tmdbCache[`${mode}:${s.id}`];
+      if (!t || !t.tmdb_id || kidBlocked({ us_cert: effCert(t) || null })) return;
+      seen.add(String(s.id));
+      rows.push({ mode, id: s.id, ref: weeklyLib.refOf(mode, s.id), name: weeklyTitle(s, t), year: t.year || s.year, liked, ...tasteFacts(t) });
+    };
+    for (const id of state.feedback?.up?.[mode] || []) add(id, true);
+    for (const id of state.favorites?.[mode] || []) add(id, true);
+    for (const id of historyLib.recentCompleted(state, mode, 30)) add(id, false);
+    per[mode] = rows.slice(0, 30);
+  }
+  const out = [];
+  for (let i = 0; i < 30; i++) for (const mode of ["movie", "series"]) if (per[mode][i]) out.push(per[mode][i]);
+  return out;
+}
+
+const WEEKLY_POOL = 320;
+const nextTurn = () => new Promise((r) => setImmediate(r));
+// The catalog pool the model may choose from: mostly what fits the taste, some
+// well-regarded titles and a weekly random slice so shelves have range. Yields
+// to the event loop while it walks the catalog.
+async function weeklyCandidates(profile, mode, taste, cap, seed, avoid) {
+  const gate = weeklyGate(profile, mode);
+  const rows = [];
+  const seenTmdb = new Set();
+  let n = 0;
+  for (const s of [...gate.ix.byId.values()]) {
+    if (++n % 1000 === 0) await nextTurn();
+    if (gate.hiddenVariant(s) || !gate.offerable(s) || avoid.has(weeklyLib.refOf(mode, s.id))) continue;
+    const t = tmdbCache[`${mode}:${s.id}`];
+    if (!t?.tmdb_id || seenTmdb.has(t.tmdb_id) || (t.vote_count || 0) < 10 || (t.rating || 0) < 5.5) continue;
+    if (!heroEligible(s, t)) continue; // not memoised: would flush the hero's memo
+    seenTmdb.add(t.tmdb_id);
+    const quality = (t.rating || 0) / 10 + Math.log10(1 + (t.vote_count || 0)) / 5;
+    const fit = (taste.lang.get(t.original_language) || 0) * 3 / (taste.total || 1)
+      + (t.genres || []).reduce((m, g) => m + (taste.genre.get(g) || 0) / (taste.total || 1), 0);
+    rows.push({ s, t, quality, fit: fit + quality });
+  }
+  const chosen = new Set(rows.slice().sort((a, b) => b.fit - a.fit).slice(0, Math.round(cap * 0.6)));
+  for (const r of rows.slice().sort((a, b) => b.quality - a.quality)) {
+    if (chosen.size >= Math.round(cap * 0.8)) break;
+    chosen.add(r);
+  }
+  const rng = seededRng(`pool:${seed}:${profile.id}:${mode}`);
+  const rest = rows.filter((r) => !chosen.has(r));
+  while (chosen.size < cap && rest.length) chosen.add(rest.splice(Math.floor(rng() * rest.length), 1)[0]);
+  return [...chosen].map(({ s, t }) => ({
+    ref: weeklyLib.refOf(mode, s.id),
+    line: `${weeklyTitle(s, t)} (${t.year || s.year || "?"}) ${(t.genres || []).slice(0, 3).join("/")} [${t.original_language || "?"}] ${t.rating || ""}`.trim(),
+    fallbackReason: weeklyLib.affinity(taste, tasteFacts(t)).reason || (t.genres?.[0] ? `Well rated ${t.genres[0].toLowerCase()}` : "Well rated"),
+  }));
+}
+
+async function loadWeeklyCatalogs() {
+  for (const mode of ["movie", "series"]) {
+    if (!indexes[mode].ready || !indexes[mode].byId.size) await loadIndexFromDisk(mode).catch(() => null);
+  }
+}
+
+// -> "ok" | "thin" (not enough history) | "failed"
+function generateWeekly(profile, slotKey) {
+  return accountStore.run(profileAccount(profile), async () => {
+    await loadWeeklyCatalogs();
+    const kidYear = profile.kidsBirthYear || 0;
+    const signal = weeklySignal(profile);
+    if (signal.length < weeklyLib.MIN_SIGNAL) return "thin";
+    const taste = weeklyLib.tasteOf(signal);
+    const prev = weeklyStore.profiles[profile.id] || {};
+    const avoid = new Set((prev.picks || []).slice(0, weeklyLib.PICKS_SHOWN).map((p) => weeklyLib.refOf(p.mode, p.id)));
+    const seriesShare = Math.min(0.6, Math.max(0.2, signal.filter((x) => x.mode === "series").length / signal.length));
+    const seed = `${slotKey}:${prev.generatedAt || 0}`;
+    const candidates = [
+      ...await weeklyCandidates(profile, "movie", taste, Math.round(WEEKLY_POOL * (1 - seriesShare)), seed, avoid),
+      ...await weeklyCandidates(profile, "series", taste, Math.round(WEEKLY_POOL * seriesShare), seed, avoid),
+    ];
+    if (!candidates.length) {
+      // Don't walk the catalog again on every tick.
+      (weeklyStore.profiles[profile.id] ||= {}).retryAt = Date.now() + 12 * 3600e3;
+      return "thin";
+    }
+    const state = getProfileState(profile.id);
+    const disliked = ["movie", "series"].flatMap((mode) => (state.feedback?.down?.[mode] || []).slice(0, 10)
+      .map((id) => catalogGet(indexes[mode], id)).filter(Boolean).map((s) => weeklyTitle(s, tmdbCache[`${mode}:${s.id}`])));
+    const raw = await ai.buildWeeklySet({
+      signal: signal.map((x) => ({ id: x.ref, line: `${x.name} (${x.year || "?"}) ${x.genres.join("/")} [${x.lang || "?"}] ${x.liked ? "liked" : "finished"}` })),
+      disliked,
+      candidates: candidates.map((c) => ({ id: c.ref, line: c.line })),
+      kid: !!profile.kidsBirthYear,
+    });
+    if (!raw) return "failed";
+    // Made adult or child while the call ran: throw it away, the next tick redoes it.
+    if ((profile.kidsBirthYear || 0) !== kidYear) return "thin";
+    const set = weeklyLib.validateSet(raw, new Map(candidates.map((c) => [c.ref, c])), new Map(signal.map((x) => [x.ref, x])));
+    if (!set.picks.length) return "failed";
+    const entry = (weeklyStore.profiles[profile.id] ||= {});
+    // Shelf names written for an adult are not kept for a child.
+    if ((entry.kid || 0) !== kidYear) delete entry.shelves;
+    entry.kid = kidYear;
+    entry.slot = slotKey;
+    entry.generatedAt = Date.now();
+    entry.picks = set.picks;
+    // Rails keep the last good result: a run with no usable shelf keeps last week's.
+    if (set.shelves.length) entry.shelves = set.shelves;
+    entry.fails = 0;
+    entry.retryAt = 0;
+    saveWeekly();
+    console.log(`[weekly] ${profile.id}: ${set.picks.length} picks, ${set.shelves.length} shelves`);
+    return "ok";
+  });
+}
+
+// One model call at a time, scheduled or manual.
+const weeklyRunning = new Set();
+let weeklyChain = Promise.resolve();
+let weeklyRetryAt = 0;
+function queueWeekly(profile, slotKey) {
+  weeklyRunning.add(profile.id);
+  const run = weeklyChain.then(async () => {
+    let result = "failed";
+    try { result = await generateWeekly(profile, slotKey); }
+    catch (e) { console.warn(`[weekly] ${profile.id} failed: ${e.message}`); }
+    if (result === "failed") {
+      const entry = (weeklyStore.profiles[profile.id] ||= {});
+      entry.fails = (entry.fails || 0) + 1;
+      entry.retryAt = Date.now() + weeklyLib.backoffMs(entry.fails);
+      // Probably a usage limit: leave everybody alone for the first step. Only
+      // the failing profile's own wait grows.
+      weeklyRetryAt = Date.now() + weeklyLib.backoffMs(1);
+      saveWeekly();
+      console.warn(`[weekly] ${profile.id} no result, backing off ${Math.round((weeklyRetryAt - Date.now()) / 60000)} min`);
+    } else if (result === "ok") {
+      weeklyRetryAt = 0;
+    }
+    weeklyRunning.delete(profile.id);
+    return result;
+  });
+  weeklyChain = run.catch(() => {});
+  return run;
+}
+
+// Owner catalog only: tmdbCache keys carry no account, so a member panel's ids
+// would borrow another film's title, cast and certificate (see vodMeta).
+const weeklyProfiles = () => ownerAccountProfiles();
+// This profile's stored set, unless it changed between adult and child since.
+function weeklyEntry(profile) {
+  const e = weeklyStore.profiles[profile.id];
+  return e && (e.kid || 0) === (profile.kidsBirthYear || 0) ? e : null;
+}
+
+// This week's picks as the profile may see them now: [{ mode, s, reason }].
+// A pick watched, hidden or re-rated since drops out and a spare moves up.
+function weeklyPicksFor(profile) {
+  const picks = weeklyEntry(profile)?.picks || [];
+  const gates = {};
+  const out = [];
+  const seen = new Set();
+  for (const p of picks) {
+    const s = (gates[p.mode] ||= weeklyGate(profile, p.mode)).resolve(p.id);
+    if (!s || seen.has(`${p.mode}:${s.id}`)) continue;
+    seen.add(`${p.mode}:${s.id}`);
+    out.push({ mode: p.mode, s, reason: p.reason });
+    if (out.length >= weeklyLib.PICKS_SHOWN) break;
+  }
+  return out;
+}
+
+function weeklyShelvesFor(profile, mode) {
+  const gate = weeklyGate(profile, mode);
+  return (weeklyEntry(profile)?.shelves || [])
+    .filter((sh) => sh.mode === mode)
+    .map((sh) => ({ title: sh.title, streams: [...new Set(sh.ids.map((id) => gate.resolve(id)).filter(Boolean))] }))
+    .filter((sh) => sh.streams.length >= weeklyLib.SHELF_MIN);
+}
+
+const NEW_FOR_YOU_DAYS = 30;
+const NEW_FOR_YOU_SCAN = 4000; // newest arrivals looked at: a bulk import must not stall Home
+const newForYouCache = new Map(); // "profile|mode" -> { at, byId, key, rows }
+// Recent arrivals that fit this profile, best first: [{ s, reason }]. Series
+// the profile follows belong to "New episodes", arrived Notify-me titles to
+// "Now on Khouch": neither repeats here. The scoring is cached for 10 minutes;
+// what has been watched or hidden since is dropped on every call.
+function newForYouFor(profile, mode, skip = new Set()) {
+  const gate = weeklyGate(profile, mode);
+  const state = getProfileState(profile.id);
+  const key = JSON.stringify([profile.kidsBirthYear || 0, state.filter?.groups || null, state.favorites?.[mode]?.length || 0, state.feedback || null]);
+  const cacheId = `${profile.id}|${mode}`;
+  let hit = newForYouCache.get(cacheId);
+  if (!hit || hit.byId !== gate.ix.byId || hit.key !== key || Date.now() - hit.at > 10 * 60e3) {
+    hit = { at: Date.now(), byId: gate.ix.byId, key, rows: scoreArrivals(profile, mode, gate) };
+    newForYouCache.set(cacheId, hit);
+  }
+  const followed = new Set(mode === "series" ? newEpisodesLib.trackedSeries(state) : []);
+  const landed = notifyMeLib.nowOnKhouch(state.notifyMe, mode);
+  const landedIds = new Set(landed.map((e) => String(e.landed.id)));
+  const landedTmdb = new Set(landed.map((e) => e.tmdb_id));
+  return hit.rows
+    .filter((x) => gate.offerable(x.s) && !skip.has(String(x.s.id)) && !followed.has(String(x.s.id))
+      && !landedIds.has(String(x.s.id)) && !landedTmdb.has(x.tmdbId))
+    .slice(0, 100);
+}
+function scoreArrivals(profile, mode, gate) {
+  const signal = weeklySignal(profile);
+  if (signal.length < weeklyLib.MIN_SIGNAL) return [];
+  const taste = weeklyLib.tasteOf(signal);
+  const cutoff = Date.now() - NEW_FOR_YOU_DAYS * 86400e3;
+  const addedAt = mode === "movie" ? (s) => (parseInt(s.added, 10) || 0) * 1000 : (s) => seriesFirstSeen.ids[s.id] || 0;
+  const recent = [];
+  for (const s of gate.ix.byId.values()) {
+    const at = addedAt(s);
+    if (at >= cutoff) recent.push({ s, at });
+  }
+  recent.sort((a, b) => b.at - a.at);
+  const out = [];
+  const seenTmdb = new Set();
+  let scanned = 0;
+  for (const { s, at } of recent) {
+    if (++scanned > NEW_FOR_YOU_SCAN) break;
+    if (gate.hiddenVariant(s) || !gate.offerable(s)) continue;
+    const t = weeklyReal(mode, s);
+    if (!t || seenTmdb.has(t.tmdb_id)) continue;
+    const fit = weeklyLib.affinity(taste, tasteFacts(t));
+    if (!fit.reason) continue;
+    seenTmdb.add(t.tmdb_id);
+    // A little weight for quality and for being newer.
+    out.push({ s, tmdbId: t.tmdb_id, reason: fit.reason, score: fit.score + (t.rating || 0) / 10 + (at - cutoff) / (NEW_FOR_YOU_DAYS * 86400e3) / 2 });
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, 150);
+}
+
+// Everything anyone on this account has opened (for Hidden gems).
+const householdOpenedCache = new Map();
+function householdOpened(mode) {
+  const actx = currentAccount();
+  const key = `${accountKeyOf(actx)}|${mode}`;
+  const hit = householdOpenedCache.get(key);
+  if (hit && Date.now() - hit.at < 60e3) return hit.set;
+  const set = new Set();
+  for (const p of weeklyProfiles()) {
+    for (const k of openedKeys(getProfileState(p.id), mode)) set.add(k);
+  }
+  for (const id of Object.keys(getLastPlayedFor(actx)[mode] || {})) {
+    set.add(id);
+    const t = catalogGet(indexes[mode], id)?.tmdb_id;
+    if (t) set.add(`t${t}`);
+  }
+  householdOpenedCache.set(key, { at: Date.now(), set });
+  return set;
+}
+
+// Weekly picks push: owner household only, same HA rule as reminders, adults,
+// shortly after the scheduled time, at most one per phone per week.
+async function weeklyPush(slot) {
+  if (slot.ageMs > weeklyLib.PUSH_WINDOW_MS) return;
+  if (weeklyStore.pushed?.slot !== slot.key) weeklyStore.pushed = { slot: slot.key, services: [] };
+  const tries = (weeklyStore.pushed.tries ||= {});
+  const mappedNames = new Set(String(process.env.HA_NOTIFY_PROFILES || "").split(",")
+    .filter((x) => x.includes("=")).map((x) => x.slice(0, x.indexOf("=")).trim().toLowerCase()));
+  const mapped = (p) => [p.nick, p.id].some((n) => n && mappedNames.has(String(n).toLowerCase()));
+  const targets = weeklyProfiles()
+    .filter((p) => !p.kidsBirthYear && weeklyEntry(p)?.slot === slot.key)
+    .map((p) => ({ p, svc: haNotifyServiceFor({ owner: true, profileId: p.id }, p) }))
+    .filter((x) => x.svc)
+    // A phone mapped to a profile gets that profile's picks, not the fallback's.
+    .sort((a, b) => mapped(b.p) - mapped(a.p));
+  for (const { p, svc } of targets) {
+    // Two tries: a slow Home Assistant may have delivered what it did not confirm.
+    if (weeklyStore.pushed.services.includes(svc) || (tries[svc] || 0) >= 2) continue;
+    const picks = accountStore.run(profileAccount(p), () => weeklyPicksFor(p)
+      .map((x) => ({ name: weeklyTitle(x.s, tmdbCache[`${x.mode}:${x.s.id}`]), link: titleLink(LINK_BASE_URL, x.mode, x.s.id) })));
+    if (!picks.length) continue;
+    const msg = weeklyLib.pushText(picks, p.nick);
+    let ok = false;
+    tries[svc] = (tries[svc] || 0) + 1;
+    saveWeekly();
+    try { ok = await sendHaNotify(svc, msg.title, msg.message, `khouch-weekly-${p.id}`, "khouch-weekly", msg.link, { actions: msg.actions }); }
+    catch (e) { console.warn(`[weekly] HA notify failed: ${e.message}`); }
+    console.log(`[weekly] push ${p.id} -> ${ok ? svc : "failed"}`);
+    if (ok) { weeklyStore.pushed.services.push(svc); saveWeekly(); }
+  }
+}
+
+let weeklyTicking = false;
+async function weeklyTick() {
+  if (weeklyTicking) return;
+  weeklyTicking = true;
+  try {
+    noteSeriesFirstSeen();
+    if (!ai.aiEnabled()) return;
+    // A usage limit or bad token pauses the backend: wait, don't count it.
+    if (ai.status().paused) return await weeklyPush(weeklySlot());
+    const slot = weeklySlot();
+    const live = new Set(profiles.profiles.map((p) => p.id));
+    for (const id of Object.keys(weeklyStore.profiles)) if (!live.has(id)) delete weeklyStore.profiles[id];
+    const due = weeklyProfiles()
+      .filter((p) => weeklyEntry(p)?.slot !== slot.key && !weeklyRunning.has(p.id))
+      .sort((a, b) => (weeklyStore.profiles[a.id]?.fails || 0) - (weeklyStore.profiles[b.id]?.fails || 0));
+    for (const p of due) {
+      // A manual refresh may have taken this one while an earlier call ran.
+      if (weeklyRunning.has(p.id) || weeklyEntry(p)?.slot === slot.key) continue;
+      if (Date.now() < weeklyRetryAt) break;
+      if (Date.now() < (weeklyStore.profiles[p.id]?.retryAt || 0)) continue;
+      if (await queueWeekly(p, slot.key) === "failed") break;
+    }
+    await weeklyPush(weeklySlot());
+  } finally { weeklyTicking = false; }
+}
+const WEEKLY_TICK_MS = Math.max(1000, parseInt(process.env.WEEKLY_TICK_MS, 10) || 10 * 60e3);
+const weeklyRunTick = () => weeklyTick().catch((e) => console.warn(`[weekly] tick failed: ${e.message}`));
+setTimeout(() => {
+  weeklyRunTick();
+  setInterval(weeklyRunTick, WEEKLY_TICK_MS).unref?.();
+}, Math.min(WEEKLY_TICK_MS, 3 * 60e3)).unref?.();
+
+const WEEKLY_DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+function weeklyPayload(profile) {
+  const entry = weeklyStore.profiles[profile.id] || {};
+  const slot = weeklySlot();
+  const items = weeklyPicksFor(profile).map(({ mode, s, reason }) => {
+    const t = tmdbCache[`${mode}:${s.id}`];
+    return {
+      mode, id: s.id, name: s.name, year: s.year || t?.year || null,
+      poster: tilePoster(mode, s, t), icon: s.icon || null, container: s.container || null, us_cert: effCert(t) || null, pickReason: reason || null,
+    };
+  });
+  const adult = !profile.kidsBirthYear;
+  const gate = weeklyLib.refreshState(entry, slot.key);
+  const enough = weeklySignal(profile).length >= weeklyLib.MIN_SIGNAL;
+  return {
+    available: ai.aiEnabled() || items.length > 0,
+    items,
+    day: WEEKLY_DAY_NAMES[weeklySchedule.dow],
+    generated_at: entry.generatedAt ? Math.floor(entry.generatedAt / 1000) : null,
+    generating: weeklyRunning.has(profile.id),
+    enough_history: enough,
+    can_refresh: adult && ai.aiEnabled() && enough && gate.allowed && !weeklyRunning.has(profile.id),
+    retry_at: adult && gate.retryAt ? Math.ceil(gate.retryAt / 1000) : null,
+  };
+}
+app.get("/api/weekly-picks", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const profile = req.profileId && findProfile(req.profileId);
+  if (!profile || !isOwnerAccount(currentAccount())) return res.json({ available: false, items: [] });
+  try {
+    await loadWeeklyCatalogs();
+    res.json(weeklyPayload(profile));
+  } catch (e) {
+    console.warn(`[weekly] read: ${e.message}`);
+    res.status(500).json({ error: "failed" });
+  }
+});
+app.post("/api/weekly-picks/refresh", async (req, res) => {
+  const profile = req.profileId && findProfile(req.profileId);
+  if (!profile) return res.status(400).json({ error: "no profile" });
+  if (profile.kidsBirthYear || !isOwnerAccount(currentAccount())) return res.status(403).json({ error: "not_allowed" });
+  if (!ai.aiEnabled()) return res.status(503).json({ error: "ai_unavailable" });
+  try { await loadWeeklyCatalogs(); } catch {}
+  if (weeklyRunning.has(profile.id)) return res.status(202).json(weeklyPayload(profile));
+  if (Date.now() < weeklyRetryAt || ai.status().paused) return res.status(503).json({ error: "ai_unavailable" });
+  if (weeklySignal(profile).length < weeklyLib.MIN_SIGNAL) return res.status(409).json({ error: "not_enough_history" });
+  const slot = weeklySlot();
+  const entry = (weeklyStore.profiles[profile.id] ||= {});
+  const gate = weeklyLib.refreshState(entry, slot.key);
+  if (!gate.allowed) return res.status(429).json({ error: "cooldown", retry_at: gate.retryAt ? Math.ceil(gate.retryAt / 1000) : null });
+  const before = entry.manual;
+  weeklyLib.noteRefresh(entry, slot.key);
+  saveWeekly();
+  // A refresh that produced nothing does not count against the limit.
+  queueWeekly(profile, slot.key).then((result) => {
+    if (result === "ok") return;
+    entry.manual = before;
+    saveWeekly();
+  });
+  res.status(202).json(weeklyPayload(profile));
+});
 
 // ── AI "Tonight" digest ─────────────────────────────────────────────
 // Nightly, household-level: from tonight's live EPG (+ what the

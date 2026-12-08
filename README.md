@@ -78,6 +78,7 @@ the features marked "owner only", work only for the owner's panel account.
 | Worth it? | A short spoiler-free AI note per title, with what to know before watching with kids |
 | Surprise trailers | Cached trailers back to back, picked for the profile |
 | One tile per title | Language and quality copies are grouped, with a "Watch in" picker in the apps. [VARIANTS](docs/VARIANTS.md) |
+| Weekly picks | Per profile: 8 picks with reasons each week, themed shelves, New for you, Hidden gems. Picks and shelves need the AI key. [WEEKLY_PICKS](docs/WEEKLY_PICKS.md) |
 | Movie night | Owner only. Three picks for the profiles that are watching; no AI call. [MOVIE_NIGHT](docs/MOVIE_NIGHT.md) |
 | Title links | `/open/<movie, series, disk or live>/<id>` opens a page and never auto-plays. [OPEN_LINKS](docs/OPEN_LINKS.md) |
 | Surround | 5.1 / 7.1 / Atmos badges, rail and filter, owner only and only where the audio is known. [SURROUND](docs/SURROUND.md) |
@@ -163,6 +164,7 @@ build is slow on a large panel.
 | `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`; `AI_MODEL`, `AI_ASSISTANT_MODEL` | AI features, via the Claude Code CLI on a subscription or the API ([AI backend](docs/AI_BACKEND.md)) |
 | `OPENSUBTITLES_API_KEY`, `OPENSUBTITLES_USER`, `OPENSUBTITLES_PASS` | Subtitles |
 | `HA_URL`, `HA_TOKEN`, `HA_NOTIFY_SERVICE`, `HA_NOTIFY_PROFILES` | Home Assistant pushes (reminders, match alerts, Notify me) |
+| `WEEKLY_PICKS_DAY`, `WEEKLY_PICKS_TIME` | When the weekly picks are due (Friday 17:00) |
 | `LINK_BASE_URL`, `ANDROID_APP_LINKS` | Public origin for title and unlock links; Android App Links |
 | `MCP_TOKENS`, `MCP_PUBLIC_URL` | `user[/profileId]=token` list for `POST /mcp` (Bearer only; tokens of 24+ characters) |
 | `AUTOMATION_PASSWORD` | Limited login (24+ characters) for unattended players; skips the PIN |

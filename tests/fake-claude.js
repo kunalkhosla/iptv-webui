@@ -53,6 +53,10 @@ function run(logFile) {
       if (++steps === 1) return result({ calls: [{ tool: "play", input: { ref: ref || "movie:1:mp4", title: "Pick" } }], reply: "" });
       return result({ calls: [], reply: ref || results[0]?.result?.ok === true ? "Playing it." : "Nothing @ all." });
     }
+    if (text.includes("Catalog pool:")) {
+      const id = text.split("Catalog pool:")[1].match(/^([ms]\d+):/m)?.[1];
+      return result({ picks: [{ id, because: "m1", reason: "Close to Old @ Favourite" }], shelves: [] });
+    }
     result({ a: text });
   });
 }
