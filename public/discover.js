@@ -306,6 +306,8 @@ async function teachDone(T) {
   await T.chain;
   if (!T.answered) return;
   refreshView();
+  // A re-rank is two model calls: not worth it for one or two answers.
+  if (T.answered < 3) { toast("Saved. For You catches up overnight"); return; }
   try {
     const r = await fetch("/api/refine/rebuild", { method: "POST" });
     const d = await r.json().catch(() => ({}));
@@ -529,6 +531,9 @@ document.addEventListener("keydown", (e) => {
   else if (k === " " && e.target === document.body) { e.preventDefault(); R.video.paused ? R.video.play() : R.video.pause(); }
   e.stopPropagation();
 }, true);
+
+// Back leaves the reel.
+window.addEventListener("popstate", closeReel);
 
 {
   const askBtn = document.getElementById("ask-btn");

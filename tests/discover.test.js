@@ -50,6 +50,9 @@ test("ask: everyday phrasing is not a title or a reversed limit", () => {
   }
   assert.equal(parse("movies like A Quiet Place").like, "a quiet place");
   assert.equal(parse("I like Fauda").like, "fauda");
+  assert.equal(parse("show me a comedy series").kind, "series");
+  assert.equal(parse("show me a comedy").kind, null);
+  for (const q of ["constructor", "something like constructor", "under constructor hours", "__proto__ toString"]) assert.doesNotThrow(() => parse(q), q);
   assert.equal(parse("no more than 2 hours").maxRuntime, 120);
   assert.equal(parse("not longer than 90 minutes").maxRuntime, 90);
   assert.equal(parse("not older than 2015").minYear, 2015);

@@ -53,7 +53,7 @@ quick matches are the answer.
 Yes and No are the thumbs stores; Seen it is `seenSnooze` for a year. `now` is
 what a client must copy into its own state, or its next whole-state save puts
 the old values back. After 3 or more answers the client calls
-`POST /api/refine/rebuild` (For You re-rank; one per profile per 5 minutes).
+`POST /api/refine/rebuild` (For You re-rank; one per profile per 2 minutes).
 
 Keys: web arrows or Y / N / S, Z to undo; phone swipe; TV D-pad.
 

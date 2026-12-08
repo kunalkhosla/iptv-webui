@@ -10625,7 +10625,7 @@ app.get("/api/search/all", async (req, res, next) => {
   // Matched on the full query (after trim/lower), synonyms included
   // (lib/query-facets.js).
   const matchedGenre = (() => {
-    if (GENRE_ALIASES[q]) return GENRE_ALIASES[q];
+    if (Object.hasOwn(GENRE_ALIASES, q)) return GENRE_ALIASES[q];
     const direct = KNOWN_GENRES.find(g => g.toLowerCase() === q);
     return direct || null;
   })();
