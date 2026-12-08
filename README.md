@@ -71,7 +71,7 @@ the features marked "owner only", work only for the owner's panel account.
 | New episodes | Owner only. Badge and rail for followed series, polled every 6 h. [doc](docs/NEW_EPISODES_AND_NOTIFY.md) |
 | Notify me | For TMDB titles the catalog lacks; adult profiles; matching and push are for the owner account. Same doc |
 | New trailers | Recently released library titles with a trailer |
-| For You | AI taste picks and "Refine For You" thumbs. Needs `ANTHROPIC_API_KEY`; rebuilt nightly |
+| For You | AI taste picks and "Refine For You" thumbs. Needs a Claude subscription token or an API key ([AI backend](docs/AI_BACKEND.md)); rebuilt nightly |
 | Search | Titles, guide programmes, and people (actors and directors, typos tolerated). [PERSON_SEARCH](docs/PERSON_SEARCH.md). A natural-language fallback needs the AI key |
 | One tile per title | Language and quality copies are grouped, with a "Watch in" picker in the apps. [VARIANTS](docs/VARIANTS.md) |
 | Movie night | Owner only. Three picks for the profiles that are watching; no AI call. [MOVIE_NIGHT](docs/MOVIE_NIGHT.md) |
@@ -156,7 +156,7 @@ build is slow on a large panel.
 | `PROXY_SECRET` | Signs cookies and media URLs, seals members' panel logins. Required with more than one user; keep it stable |
 | `PORT`, `DATA_DIR` | Listen port (3000) and state directory |
 | `TMDB_API_KEY` | Your own TMDB read-access token: artwork, certificates, people, trailers |
-| `ANTHROPIC_API_KEY`, `AI_MODEL`, `AI_ASSISTANT_MODEL` | AI features |
+| `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`; `AI_MODEL`, `AI_ASSISTANT_MODEL` | AI features, via the Claude Code CLI on a subscription or the API ([AI backend](docs/AI_BACKEND.md)) |
 | `OPENSUBTITLES_API_KEY`, `OPENSUBTITLES_USER`, `OPENSUBTITLES_PASS` | Subtitles |
 | `HA_URL`, `HA_TOKEN`, `HA_NOTIFY_SERVICE`, `HA_NOTIFY_PROFILES` | Home Assistant pushes (reminders, match alerts, Notify me) |
 | `LINK_BASE_URL`, `ANDROID_APP_LINKS` | Public origin for title and unlock links; Android App Links |

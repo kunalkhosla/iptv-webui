@@ -7,6 +7,9 @@ const { spawn, spawnSync, execFile } = require("child_process");
 const { Readable } = require("stream");
 const { pipeline } = require("stream/promises");
 const { AsyncLocalStorage } = require("async_hooks");
+// First among the local modules: it takes the AI credentials out of
+// process.env before anything can spawn a child.
+const ai = require("./lib/ai");
 const autoplayPref = require("./lib/autoplay");
 const { redactUrl, redactAllUrls, installConsoleRedaction } = require("./lib/redact");
 // Provider URLs embed credentials; scrub every console line (Axiom ships stdout).
@@ -2425,7 +2428,7 @@ let epgIndexBuiltAt = 0;
 const epgIndexFile = path.join(DATA_DIR, "epg-xmltv.json");
 // AI-normalized programme titles (owner EPG): { [rawTitle]: { clean,
 // type, keywords[] } }. Built incrementally after each EPG refresh via
-// normalizeNewEpgTitles() (no-op without ANTHROPIC_API_KEY). Persisted
+// normalizeNewEpgTitles() (no-op with AI off). Persisted
 // so restarts don't re-pay for titles already cleaned. Consumer:
 // live keyword matching (searchEpgLive today reads raw titles; a future
 // assistant `whats_on` tool reads this map's clean/keywords).
@@ -8594,7 +8597,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   }
 
   // For You — AI taste picks from the nightly rebuildTasteProfiles()
-  // job (absent until the job has run, i.e. whenever ANTHROPIC_API_KEY
+  // job (absent until the job has run, i.e. whenever AI is off
   // isn't configured). Picks were kid-gated at build time, but the
   // gates re-run at render time anyway: the profile's cert tier and
   // language filter can change between rebuilds, and the item must
@@ -14309,12 +14312,11 @@ function scheduleTmdbNightlyRetry() {
 
 // ── AI taste profiles ("For You" rail) ──────────────────────────────
 // Nightly, per profile: distill the watch history into a one-line
-// taste summary + a ranked pick list via lib/ai.js (Claude Haiku).
+// taste summary + a ranked pick list via lib/ai.js.
 // /api/home renders a "For You" rail (after Continue Watching) from
 // the persisted picks — entirely server-side, no client changes. Without
-// ANTHROPIC_API_KEY the job never runs and the rail never appears
+// an AI credential the job never runs and the rail never appears
 // (same silent degradation as TMDB enrichment).
-const ai = require("./lib/ai");
 // Rotation helpers — home rails vary through the day instead of serving
 // one frozen order. The bucket is stable within ~4h (so quick re-opens
 // don't reshuffle) and changes with the profile.
@@ -14607,7 +14609,7 @@ function refineBatchFor(state, profile, mode, cap = 30) {
 // One profile: movie + series picks (two Claude calls — the two id
 // spaces overlap, so they can't share one prompt). Returns the entry
 // to persist, or null when the profile has too little history.
-async function buildTasteForProfile(p) {
+async function buildTasteForProfile(p, { interactive = false } = {}) {
   const state = getProfileState(p.id);
   const entry = { updatedAt: Date.now(), summary: "", picks: {}, reasons: {} };
   const summaries = [];
@@ -14640,6 +14642,7 @@ async function buildTasteForProfile(p) {
       signal,
       disliked,
       candidates,
+      interactive,
     });
     if (res) {
       entry.picks[mode] = res.picks;
@@ -14672,7 +14675,7 @@ async function buildTasteForProfile(p) {
 
 let tasteRebuildRunning = false;
 async function rebuildTasteProfiles({ reason = "cron" } = {}) {
-  if (!ai.aiEnabled()) return { ok: false, error: "ANTHROPIC_API_KEY not configured" };
+  if (!ai.aiEnabled()) return { ok: false, error: "AI not configured" };
   if (tasteRebuildRunning) return { ok: false, error: "already running" };
   tasteRebuildRunning = true;
   const tally = { profiles: 0, built: 0, skipped: 0 };
@@ -14713,7 +14716,8 @@ function scheduleTasteProfileNightly() {
   const warmSchema = (label) => ai.warmSchemaCache()
     .then((ms) => console.log(`[ai] schema warm-up ${ms !== null ? `ok in ${ms}ms` : "FAILED"} (${label})`))
     .catch(() => null);
-  setTimeout(() => warmSchema("boot"), 30 * 1000);
+  const warmable = ai.backendName() === "api";
+  if (warmable) setTimeout(() => warmSchema("boot"), 30 * 1000);
   const now = new Date();
   const target = new Date(now);
   target.setHours(4, 15, 0, 0);
@@ -14722,7 +14726,7 @@ function scheduleTasteProfileNightly() {
   console.log(`[ai] next taste rebuild in ${Math.round(ms / 60000)} min (model ${ai.AI_MODEL})`);
   const nightly = () => {
     rebuildTasteProfiles().catch(e => console.warn(`[ai] taste rebuild failed: ${e.message}`));
-    warmSchema("nightly"); // re-warm daily, see above
+    if (warmable) warmSchema("nightly"); // re-warm daily, see above
   };
   setTimeout(() => {
     nightly();
@@ -14799,7 +14803,7 @@ function ownerHouseholdProfile() {
 
 let editorialRebuildRunning = false;
 async function rebuildEditorialRails({ reason = "cron" } = {}) {
-  if (!ai.aiEnabled()) return { ok: false, error: "ANTHROPIC_API_KEY not configured" };
+  if (!ai.aiEnabled()) return { ok: false, error: "AI not configured" };
   if (editorialRebuildRunning) return { ok: false, error: "already running" };
   editorialRebuildRunning = true;
   const built = [];
@@ -14969,7 +14973,7 @@ function tonightResumeItems() {
 
 let tonightRebuildRunning = false;
 async function rebuildTonight({ reason = "cron" } = {}) {
-  if (!ai.aiEnabled()) return { ok: false, error: "ANTHROPIC_API_KEY not configured" };
+  if (!ai.aiEnabled()) return { ok: false, error: "AI not configured" };
   if (tonightRebuildRunning) return { ok: false, error: "already running" };
   tonightRebuildRunning = true;
   try {
@@ -15040,8 +15044,14 @@ const EPG_NORMALIZE_MAX_PER_RUN = 500;
 const EPG_NORMALIZED_MAX = 12000;
 let epgNormalizeRunning = false;
 async function normalizeNewEpgTitles({ reason = "cron" } = {}) {
-  if (!ai.aiEnabled()) return { ok: false, error: "ANTHROPIC_API_KEY not configured" };
+  if (!ai.aiEnabled()) return { ok: false, error: "AI not configured" };
   if (epgNormalizeRunning) return { ok: false, error: "already running" };
+  // Subscription quota: once a day is enough, not after every 6 h refresh.
+  if (reason === "epg-refresh" && ai.backendName() === "cli") {
+    let savedAt = 0;
+    try { savedAt = fs.statSync(epgNormalizedFile).mtimeMs; } catch { /* never saved */ }
+    if (Date.now() - savedAt < 20 * 60 * 60 * 1000) return { ok: true, added: 0 };
+  }
   epgNormalizeRunning = true;
   try {
     // Distinct titles across the owner EPG that we haven't cleaned yet.
@@ -15091,7 +15101,7 @@ async function normalizeNewEpgTitles({ reason = "cron" } = {}) {
 // ── AI assistant (/api/assistant) ───────────────────────────────────
 // One conversational endpoint for every voice/chat surface: HA (the
 // khouch.assist service — Cooper and plain Assist both route here),
-// the TV app's assistant box, the phone app. Claude (Opus) runs a
+// the TV app's assistant box, the phone app. Claude runs a
 // short tool-use loop over in-process catalog tools and answers with
 // a reply plus an optional play action that the CALLER executes (HA
 // casts via media_player, the TV/phone apps play in their own
@@ -15446,7 +15456,7 @@ function makeAssistantTools(req) {
 
   return {
     async execute(name, input) {
-      const fn = executors[name];
+      const fn = Object.hasOwn(executors, name) ? executors[name] : null;
       if (!fn) return { error: `unknown tool ${name}` };
       return await fn.call(null, input || {});
     },
@@ -15471,38 +15481,35 @@ async function runAssistant(req, utterance) {
     "- Reply in 1-2 short plain sentences (spoken aloud on TVs and speakers — no markdown, no lists unless offering options).",
     `Viewer: ${nick}${isKid ? " (kid profile — the catalog is already age-gated; never work around that)" : ""}.`,
   ].join("\n");
-  const messages = [{ role: "user", content: utterance }];
-
-  for (let turn = 0; turn < ASSISTANT_MAX_TURNS; turn++) {
-    const response = await ai.assistantTurn({ system, messages, tools: ASSISTANT_TOOL_SCHEMAS });
-    if (response.stop_reason === "refusal") {
-      return { reply: "Sorry, I can't help with that one.", action: null };
-    }
-    const toolUses = response.content.filter((b) => b.type === "tool_use");
-    if (response.stop_reason !== "tool_use" || !toolUses.length) {
-      const text = response.content
-        .filter((b) => b.type === "text")
-        .map((b) => b.text)
-        .join(" ")
-        .trim();
-      const action = tools.getAction();
-      return {
-        reply: text || (action ? `Queued ${action.title}.` : "Sorry, I came up empty on that."),
-        action,
-      };
-    }
-    messages.push({ role: "assistant", content: response.content });
-    const results = [];
-    for (const tu of toolUses) {
-      let out;
-      try {
-        out = await tools.execute(tu.name, tu.input);
-      } catch (e) {
-        out = { error: redactAllUrls(e.message) };
+  const session = ai.assistantSession({ system, tools: ASSISTANT_TOOL_SCHEMAS });
+  try {
+    let step = await session.send(utterance);
+    for (let turn = 0; turn < ASSISTANT_MAX_TURNS; turn++) {
+      if (step.refused) {
+        return { reply: "Sorry, I can't help with that one.", action: null };
       }
-      results.push({ type: "tool_result", tool_use_id: tu.id, content: JSON.stringify(out) });
+      if (!step.calls.length) {
+        const action = tools.getAction();
+        return {
+          reply: step.text || (action ? `Queued ${action.title}.` : "Sorry, I came up empty on that."),
+          action,
+        };
+      }
+      const results = [];
+      for (const call of step.calls) {
+        let out;
+        try {
+          out = call.invalid ? { error: "unknown tool or bad input" } : await tools.execute(call.name, call.input);
+        } catch (e) {
+          out = { error: redactAllUrls(e.message) };
+        }
+        results.push({ id: call.id, name: call.name, output: out });
+      }
+      if (turn === ASSISTANT_MAX_TURNS - 1) break;
+      step = await session.results(results);
     }
-    messages.push({ role: "user", content: results });
+  } finally {
+    session.close();
   }
   const action = tools.getAction();
   return {
@@ -16060,7 +16067,7 @@ app.delete("/mcp", (_req, res) => res.status(405).set("Allow", "POST").end());
 app.post("/api/assistant", express.json(), async (req, res) => {
   try {
     if (!ai.aiEnabled()) {
-      return res.status(503).json({ ok: false, error: "AI not configured (ANTHROPIC_API_KEY)" });
+      return res.status(503).json({ ok: false, error: "AI not configured" });
     }
     const utterance = String(req.body?.utterance || "").trim().slice(0, 400);
     if (!utterance) return res.status(400).json({ ok: false, error: "utterance required" });
@@ -17083,7 +17090,7 @@ app.get("/api/refine/candidates/:mode(movie|series)", (req, res) => {
 // so a double-tap can't run two Claude passes at once.
 const refineInFlight = new Set();
 app.post("/api/refine/rebuild", async (req, res) => {
-  if (!ai.aiEnabled()) return res.json({ ok: false, error: "ANTHROPIC_API_KEY not configured" });
+  if (!ai.aiEnabled()) return res.json({ ok: false, error: "AI not configured" });
   const pid = req.profileId;
   const p = findProfile(pid);
   if (!p) return res.status(404).json({ ok: false, error: "no such profile" });
@@ -17093,7 +17100,7 @@ app.post("/api/refine/rebuild", async (req, res) => {
   refineInFlight.add(pid);
   try {
     const actx = getAccountForUser(getUserById(p.ownerUserId));
-    const built = await accountStore.run(actx, () => buildTasteForProfile(p));
+    const built = await accountStore.run(actx, () => buildTasteForProfile(p, { interactive: true }));
     if (built) { tasteProfiles[pid] = built; saveTasteProfiles(); }
     res.json({ ok: true, built: !!built });
   } catch (e) {
@@ -18920,6 +18927,13 @@ app.get("/api/markers/:mode(movie|series|disk)/:id(\\d{1,17})", (req, res) => {
 });
 
 // Surround: crawler progress + coverage (owner).
+// Which AI backend is active and, for the CLI, whether it is paused.
+app.get("/api/admin/ai", (req, res) => {
+  if (!requireOwner(req, res)) return;
+  res.set("Cache-Control", "no-store");
+  res.json({ ok: true, ...ai.status() });
+});
+
 app.get("/api/admin/surround", (req, res) => {
   if (!requireOwner(req, res)) return;
   let movies = 0, known = 0, surround = 0, misses = 0;
@@ -20058,12 +20072,13 @@ app.listen(PORT, async () => {
 
   // AI taste profiles ("For You") — 4:15 AM, after the TMDB retry so
   // picks are computed against the freshest enrichment. No-op without
-  // ANTHROPIC_API_KEY.
+  // an AI credential (see lib/ai.js).
+  console.log(`[ai] backend: ${ai.describeBackend()}`);
   scheduleTasteProfileNightly();
 
   // AI editorial rails — weekly (Sun 4:30 AM); "Tonight" digest —
   // nightly (4:45 AM, after the taste job + EPG refresh). Both no-op
-  // without ANTHROPIC_API_KEY and boot-warm on a fresh deploy.
+  // with AI off and boot-warm on a fresh deploy.
   scheduleEditorialRailsWeekly();
   scheduleTonightNightly();
   scheduleStreamingBuzz();

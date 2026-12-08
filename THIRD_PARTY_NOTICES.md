@@ -16,6 +16,12 @@ below; consult the upstream projects for the authoritative text.
   effectively GPL-distributed. Source: https://ffmpeg.org/, Alpine package:
   https://pkgs.alpinelinux.org/package/edge/community/x86_64/ffmpeg
 
+- **Claude Code CLI** (invoked as a subprocess for the optional AI
+  features) — proprietary, (c) Anthropic PBC, under Anthropic's terms. The
+  `Dockerfile` downloads it from Anthropic at build time. It is not covered
+  by this project's MIT license: do not publish an image that contains it.
+  https://code.claude.com/docs/en/legal-and-compliance
+
 ## Bundled fonts (redistributed in `public/fonts/`)
 
 - **Bebas Neue** (Dharma Type) and **Manrope** (The Manrope Project Authors) —
