@@ -4,7 +4,17 @@
 
 // ── Shared dialog ───────────────────────────────────────────────────────────
 let _xDialog = null;
-function xClose() { if (_xDialog) { _xDialog.remove(); _xDialog = null; } }
+let _xOnClose = null;
+function xClose() {
+  if (!_xDialog) return;
+  _xDialog.remove();
+  _xDialog = null;
+  const done = _xOnClose;
+  _xOnClose = null;
+  if (done) done();
+}
+// Called once when the dialog now open goes away (closed or replaced).
+function xOnClose(fn) { _xOnClose = fn; }
 function xDialog(title, cls) {
   xClose();
   const back = document.createElement("div");

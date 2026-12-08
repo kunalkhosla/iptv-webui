@@ -6555,6 +6555,7 @@ async function applyTmdbToDetail(mode, item) {
 // itself when its underlying field is empty so titles without rich
 // metadata still render a clean page.
 function renderTmdbExtras(mode, item, d) {
+  if (typeof discoverWorth === "function") discoverWorth(mode, item);
   const tagEl = el.seriesTagline;
   const trailerBtn = el.seriesTrailerBtn;
   const creators = el.seriesCreators;

@@ -25,6 +25,7 @@
 <script defer src="/extras.js"></script>
 <script defer src="/sports.js"></script>
 <script defer src="/history.js"></script>
+<script defer src="/discover.js"></script>
 <script defer src="/remote.js"></script>
 <script defer src="/lists.js"></script>
 <script defer src="/details.js"></script>
@@ -88,6 +89,10 @@
     </button>
   </nav>
   <span class="header-spacer"></span>
+  <button id="ask-btn" type="button" title="Ask Khouch what to watch" aria-label="Ask Khouch">
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/><path d="M12 8l1 2.5 2.5 1-2.5 1-1 2.500-1-2.500-2.5-1 2.5-1z"/></svg>
+    <span>Ask</span>
+  </button>
   <span class="search-wrap">
     <span class="search-icon" aria-hidden="true">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -361,6 +366,7 @@
           <div class="showcard-actions series-actions">
             <button id="series-play-btn" type="button" class="act-primary series-play-btn">▸ Play</button>
             <button id="series-trailer-btn" type="button" class="act-ghost series-trailer-btn" hidden>▸ Trailer</button>
+            <button id="series-worth-btn" type="button" class="act-ghost" hidden>Worth it?</button>
             <button id="series-mylist-btn" type="button" class="act-ghost series-mylist-btn" title="Add to Watch Later">+ Watch Later</button>
             <button id="series-lists-btn" type="button" class="act-ghost series-lists-btn" title="Lists, queue and send">Lists…</button>
             <button id="series-thumb-up-btn" type="button" class="act-icon series-thumb-btn" title="More like this" aria-label="More like this"></button>
@@ -374,6 +380,7 @@
               <div id="series-poster-menu-dropdown" hidden></div>
             </span>
           </div>
+          <div id="series-worth" class="worth" hidden></div>
           <dl class="showcard-credits">
             <div class="series-creators" id="series-creators" hidden></div>
             <div class="series-cat-row"  id="series-cat-row"  hidden></div>

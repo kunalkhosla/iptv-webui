@@ -615,6 +615,7 @@ const notifyMeLib = require("./lib/notify-me");
 const listsLib = require("./lib/lists");
 const matchLib = require("./lib/match-alerts");
 const historyLib = require("./lib/history");
+const { GENRE_ALIASES, KNOWN_GENRES, parseQuery } = require("./lib/query-facets");
 const movieNightLib = require("./lib/movie-night");
 const top10Lib = require("./lib/top10");
 const newEpisodesLib = require("./lib/new-episodes");
@@ -7966,6 +7967,11 @@ function trailerAllowKey(key, req) {
   if (!idx.has(key) && Date.now() - trailerKeyIdx.builtAt > 2_000) idx = trailerKeyIndex(true);
   return trailerKeyAllowed(idx, key, kidCertsForProfile(findProfile(req.profileId)));
 }
+// ?cached=1 (the trailer reel): serve what is already here, never start a download.
+app.get("/api/trailer/:key.mp4", (req, res, next) => {
+  if (req.query.cached !== "1" || (isValidTrailerKey(req.params.key) && trailerCache.has(req.params.key))) return next();
+  res.status(404).set("Cache-Control", "no-store").json({ error: "trailer_unavailable" });
+});
 app.get("/api/trailer/:key.mp4", trailerRouteHandler({
   cache: trailerCache,
   available: () => !!ytdlp.bin,
@@ -10616,116 +10622,16 @@ app.get("/api/search/all", async (req, res, next) => {
   // Resolve the query to a canonical TMDB genre when applicable, so
   // typing "thriller" surfaces every thriller-tagged title in the
   // catalog — not just those whose name happens to contain the word.
-  // Matched on the full query (after trim/lower); also handles common
-  // synonyms users type ("sci-fi" for Science Fiction, etc).
-  // Maps common synonyms / informal terms onto TMDB's canonical
-  // genre names. TMDB doesn't have "Suspense" (filed under Thriller),
-  // doesn't split out Anime from Animation, etc. — without these,
-  // perfectly reasonable searches like "suspense" or "anime" return
-  // only title-substring matches.
-  const GENRE_ALIASES = {
-    // Thriller
-    "thrillers": "Thriller",
-    "suspense": "Thriller",
-    "psychological": "Thriller",
-    // Sci-Fi
-    "sci-fi": "Science Fiction",
-    "scifi": "Science Fiction",
-    "sci fi": "Science Fiction",
-    "science-fiction": "Science Fiction",
-    // Animation
-    "anime": "Animation",
-    "cartoon": "Animation",
-    "cartoons": "Animation",
-    "animated": "Animation",
-    // Comedy
-    "comedies": "Comedy",
-    "funny": "Comedy",
-    "rom-com": "Romance",
-    "romcom": "Romance",
-    "rom com": "Romance",
-    // Horror
-    "scary": "Horror",
-    "horror movies": "Horror",
-    // Family / Kids
-    "kids": "Family",
-    "kid": "Family",
-    "children": "Family",
-    "family-friendly": "Family",
-    // Documentary
-    "doc": "Documentary",
-    "docs": "Documentary",
-    "documentaries": "Documentary",
-    "true story": "Documentary",
-    // Crime / Mystery
-    "true crime": "Crime",
-    "detective": "Mystery",
-    "whodunit": "Mystery",
-    // Action / Adventure
-    "actions": "Action",
-    "fights": "Action",
-    "adventures": "Adventure",
-    // Romance
-    "romances": "Romance",
-    "love": "Romance",
-    "love story": "Romance",
-    // Music
-    "musical": "Music",
-    "musicals": "Music",
-    "concert": "Music",
-    // Misc
-    "war movies": "War",
-    "westerns": "Western",
-    "historical": "History",
-    "fantasy movies": "Fantasy",
-  };
-  const KNOWN_GENRES = [
-    "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary",
-    "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery",
-    "Romance", "Science Fiction", "Thriller", "War", "Western",
-  ];
+  // Matched on the full query (after trim/lower), synonyms included
+  // (lib/query-facets.js).
   const matchedGenre = (() => {
     if (GENRE_ALIASES[q]) return GENRE_ALIASES[q];
     const direct = KNOWN_GENRES.find(g => g.toLowerCase() === q);
     return direct || null;
   })();
 
-  // Multi-token faceted parse. "thriller hindi 2024 ajay devgan"
-  // splits into facets (Thriller / Hindi / 2024) AND a residual name
-  // phrase ("ajay devgan") that matches against title OR cast. AND
-  // combined across facets so the result is everything that is a
-  // 2024 Hindi thriller featuring Ajay Devgan.
-  const LANG_ALIASES = {
-    hindi: "hi", english: "en", tamil: "ta", telugu: "te",
-    kannada: "kn", malayalam: "ml", marathi: "mr", gujarati: "gu",
-    punjabi: "pa", bengali: "bn", urdu: "ur", arabic: "ar",
-    spanish: "es", french: "fr", german: "de", italian: "it",
-    portuguese: "pt", japanese: "ja", korean: "ko", chinese: "zh",
-    russian: "ru", turkish: "tr",
-  };
-  const parseQuery = (qq) => {
-    const tokens = qq.split(/\s+/).filter(Boolean);
-    let year = null, decadeStart = null, genre = null, lang = null;
-    const nameTokens = [];
-    for (const tok of tokens) {
-      if (!year && /^(19|20)\d{2}$/.test(tok)) { year = tok; continue; }
-      // decade tokens: "90s", "80s", "2010s". Normalize to a
-      // 4-digit decade start.
-      const dm = /^(?:(19|20)?(\d0))s$/.exec(tok);
-      if (!decadeStart && dm) {
-        const dd = parseInt(dm[2], 10);
-        const century = dm[1] ? parseInt(dm[1] + "00", 10)
-                              : (dd >= 30 ? 1900 : 2000);
-        decadeStart = century + dd;
-        continue;
-      }
-      const g = GENRE_ALIASES[tok] || KNOWN_GENRES.find(x => x.toLowerCase() === tok);
-      if (!genre && g) { genre = g; continue; }
-      if (!lang && LANG_ALIASES[tok]) { lang = LANG_ALIASES[tok]; continue; }
-      nameTokens.push(tok);
-    }
-    return { year, decadeStart, genre, lang, name: nameTokens.join(" ") };
-  };
+  // Multi-token faceted parse (lib/query-facets.js): facets AND a residual
+  // name phrase that matches against title OR cast.
   const parsed = parseQuery(q);
   const hasFacets = !!(parsed.year || parsed.decadeStart || parsed.genre || parsed.lang);
   // Multi-token query with no parsed facets is almost certainly a
@@ -17089,6 +16995,8 @@ app.get("/api/refine/candidates/:mode(movie|series)", (req, res) => {
 // seconds instead of waiting for the 4:15 AM nightly. Per-profile lock
 // so a double-tap can't run two Claude passes at once.
 const refineInFlight = new Set();
+const refineBuiltAt = new Map(); // profileId -> ms; a re-rank is two model calls
+const REFINE_COOLDOWN_MS = 5 * 60_000;
 app.post("/api/refine/rebuild", async (req, res) => {
   if (!ai.aiEnabled()) return res.json({ ok: false, error: "AI not configured" });
   const pid = req.profileId;
@@ -17097,7 +17005,9 @@ app.post("/api/refine/rebuild", async (req, res) => {
   // The nightly rebuild already covers this profile — don't double-run a
   // Claude pass (both the per-profile lock and the global nightly lock).
   if (refineInFlight.has(pid) || tasteRebuildRunning) return res.status(409).json({ ok: false, error: "already running" });
+  if (Date.now() - (refineBuiltAt.get(pid) || 0) < REFINE_COOLDOWN_MS) return res.status(429).json({ ok: false, error: "cooldown" });
   refineInFlight.add(pid);
+  refineBuiltAt.set(pid, Date.now());
   try {
     const actx = getAccountForUser(getUserById(p.ownerUserId));
     const built = await accountStore.run(actx, () => buildTasteForProfile(p, { interactive: true }));
@@ -17108,6 +17018,15 @@ app.post("/api/refine/rebuild", async (req, res) => {
   } finally {
     refineInFlight.delete(pid);
   }
+});
+
+// Ask Khouch, Swipe to teach, "Worth it?", Surprise trailer reel
+// (docs/DISCOVER.md).
+require("./lib/discover-routes")(app, {
+  express, ai, indexes, currentAccount, isOwnerAccount, tmdbCache, tmdbVersion: () => tmdbCacheVersion,
+  getProfileState, findProfile, makeKidsBlocker, vodGateFor, vodCert, vodTile, makeVariantHider, startedIdsFor,
+  effCert, cleanPanelTitle, suffixOf, LANG_TAG_TO_ISO, tasteProfiles, historyLib, trailerCache, trailerPrefetch,
+  trailerAllowKey, scheduleUserStateSave, makeJsonSaver, DATA_DIR, TMDB_IMG_BASE,
 });
 
 // Rebuild the AI editorial rails on demand (same as the weekly cron).

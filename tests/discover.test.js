@@ -1,0 +1,124 @@
+// Pure logic of Ask Khouch, Swipe to teach, "Worth it?" and the reel (docs/DISCOVER.md).
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const d = require("../lib/discover");
+
+const parse = (...turns) => d.parseAsk(turns, 2026);
+
+test("ask: the headline request is understood", () => {
+  const s = parse("something tense like Fauda, under 2 hours, not too grim");
+  assert.equal(s.like, "fauda");
+  assert.equal(s.maxRuntime, 120);
+  assert.equal(s.light, true);
+  assert.ok(s.excludeGenres.includes("Horror"));
+  assert.ok(s.softGenres.includes("Thriller"));
+  assert.deepEqual(s.genres, []);
+  assert.equal(s.kind, null);
+});
+
+test("ask: follow-ups keep what came before", () => {
+  const s = parse("something like Fauda", "more recent", "in Hindi");
+  assert.equal(s.like, "fauda");
+  assert.equal(s.minYear, 2021);
+  assert.equal(s.lang, "hi");
+  assert.equal(parse("like Fauda", "more recent", "even more recent").minYear, 2024);
+  const swapped = parse("a hindi comedy", "in english");
+  assert.equal(swapped.lang, "en");
+  assert.deepEqual(swapped.genres, ["Comedy"]);
+});
+
+test("ask: kinds, years, negated genres, others", () => {
+  assert.equal(parse("a short crime series").kind, "series");
+  assert.equal(parse("90s movies").minYear, 1990);
+  assert.equal(parse("90s movies").maxYear, 1999);
+  assert.equal(parse("thrillers before 2000").maxYear, 1999);
+  const s = parse("a comedy but no romance");
+  assert.deepEqual(s.genres, ["Comedy"]);
+  assert.ok(s.excludeGenres.includes("Romance"));
+  assert.equal(parse("a drama", "show me others").others, true);
+  assert.equal(parse("a drama", "show me others", "in hindi").others, false);
+  assert.equal(parse("something for the kids").kids, true);
+  assert.equal(parse("under 90 minutes").maxRuntime, 90);
+  assert.equal(parse("an hour and a half, under an hour and a half").maxRuntime, 90);
+});
+
+test("ask: hard limits are hard", () => {
+  const m = { mode: "movie", year: 2020, genres: ["Thriller"], lang: "en", runtime: 130, cert: "R" };
+  assert.equal(d.fitsSpec(parse("under 2 hours"), m), false);
+  assert.equal(d.fitsSpec(parse("under 2 hours"), { ...m, runtime: 100 }), true);
+  assert.equal(d.fitsSpec(parse("under 2 hours"), { ...m, runtime: null }), false);
+  assert.equal(d.fitsSpec(parse("in hindi"), m), false);
+  assert.equal(d.fitsSpec(parse("for the kids"), m), false);
+  assert.equal(d.fitsSpec(parse("no thrillers"), m), false);
+  assert.equal(d.fitsSpec(parse("comedy"), m), false);
+  assert.equal(d.fitsSpec(parse("comedy"), m, { relax: true }), true);
+});
+
+test("model text is one clean line", () => {
+  assert.equal(d.sanitizeLine("**Great** [film](http://x.test) see https://x.test\nnow ‮ 🎬"), "Great film see now");
+  assert.ok(d.sanitizeLine("word ".repeat(100), 40).length <= 40);
+  assert.equal(d.sanitizeLine(null), "");
+  assert.equal(d.normTitle("The Harbor Case (2021) [4K]"), "harbor case");
+});
+
+test("quota: daily cap and per-key gap", () => {
+  let t = 0;
+  const q = d.createQuota({ daily: 3, minGapMs: 100, now: () => t });
+  assert.equal(q.take("a"), true);
+  assert.equal(q.take("a"), false);
+  assert.equal(q.take("b"), true);
+  t = 200;
+  assert.equal(q.take("a"), true);
+  t = 400;
+  assert.equal(q.take("b"), false, "daily cap");
+  t = 86_400_001;
+  assert.equal(q.take("b"), true);
+});
+
+test("teach: spread across genres, and answers can be undone", () => {
+  const cands = [];
+  for (let i = 0; i < 60; i++) cands.push({ mode: i % 3 ? "movie" : "series", id: i, votes: i < 40 ? 9000 : 100, genres: [i < 40 ? "Action" : ["Comedy", "Drama", "Horror", "Romance"][i % 4]], lang: "en", year: 2000 + (i % 20) });
+  const picked = d.chooseTeach(cands, { n: 12, rng: () => 0.5 });
+  assert.equal(picked.length, 12);
+  assert.ok(new Set(picked.map((c) => c.genres[0])).size >= 4);
+  assert.equal(new Set(picked.map((c) => c.id)).size, 12);
+
+  const st = { feedback: { up: { movie: [5] }, down: { movie: [] } }, seenSnooze: { movie: {} } };
+  const before = d.applyAnswer(st, "movie", 7, "yes", 1000);
+  assert.deepEqual(st.feedback.up.movie, [5, 7]);
+  d.applyAnswer(st, "movie", 7, "no", 1000);
+  assert.deepEqual(st.feedback.up.movie, [5]);
+  assert.deepEqual(st.feedback.down.movie, [7]);
+  d.applyAnswer(st, "movie", 7, "seen", 1000);
+  assert.ok(st.seenSnooze.movie["7"] > 1000);
+  d.restoreAnswer(st, "movie", 7, before);
+  assert.deepEqual(st.feedback.up.movie, [5]);
+  assert.deepEqual(st.feedback.down.movie, []);
+  assert.equal(st.seenSnooze.movie["7"], undefined);
+});
+
+test("worth it: shaping, and what a kid profile gets", () => {
+  assert.equal(d.shapeVerdict({ why: "" }), null);
+  const v = d.shapeVerdict({ why: "A good one.", violence: "extreme", language: "mild", sex: "none", themes: "war" });
+  assert.equal(v.violence, "unknown");
+  const adult = d.verdictView(v, { whyYou: "Because." });
+  assert.equal(adult.why, "A good one.");
+  assert.equal(adult.why_you, "Because.");
+  const kid = d.verdictView(v, { kid: true, whyYou: "Because." });
+  assert.equal(kid.why, null);
+  assert.equal(kid.why_you, null);
+  assert.equal(kid.heads_up.themes, "war");
+  const clean = d.shapeVerdict({ why: "Sweet.", violence: "none", language: "none", sex: "none", themes: "" });
+  assert.equal(d.verdictView(clean, { kid: true }), null, "nothing to tell a parent");
+  const unknown = d.shapeVerdict({ why: "Hm.", violence: "unknown", language: "unknown", sex: "unknown", themes: "" });
+  assert.equal(d.verdictView(unknown, {}).heads_up, null);
+});
+
+test("reel: no duplicates, no more than asked, neighbours differ", () => {
+  const cands = [];
+  for (let i = 0; i < 30; i++) cands.push({ key: `k${i % 25}`, score: 5, genres: [i % 2 ? "Comedy" : "Drama"] });
+  const out = d.chooseReel(cands, { n: 8, rng: () => 0.5 });
+  assert.equal(out.length, 8);
+  assert.equal(new Set(out.map((c) => c.key)).size, 8);
+  for (let i = 1; i < out.length; i++) assert.notEqual(out[i].genres[0], out[i - 1].genres[0]);
+});

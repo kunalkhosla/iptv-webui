@@ -1,0 +1,232 @@
+// Ask Khouch, Swipe to teach, "Worth it?" and the trailer reel against the
+// real server, a fake panel and a fake model (docs/DISCOVER.md). No model, no
+// TMDB, no provider media.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const http = require("node:http");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+
+// [id, title, genre, cert, lang, runtime, year]
+const FILMS = [
+  [100, "Harbor Watch", "Thriller", "R", "en", 108, 2021],
+  [101, "Paper Lanterns", "Comedy", "G", "hi", 96, 2023],
+  [102, "The Long Siege", "Thriller", "R", "en", 151, 2019],
+  [103, "Night Ferry", "Thriller", "PG-13", "hi", 104, 2024],
+  [104, "Little Rockets", "Animation", "G", "en", 88, 2022],
+  [105, "Cellar Door", "Horror", "R", "en", 99, 2020],
+  [106, "Second Innings", "Drama", "PG", "hi", 118, 2018],
+  [107, "Orchard Road", "Romance", "PG", "en", 101, 2017],
+];
+const KEY = (id) => `fakekey${id}x`; // 11 chars, a valid trailer key
+const movies = FILMS.map(([id, name, , , , , year]) => ({ stream_id: id, name: `${name} (${year})`, category_id: "10", container_extension: "mp4", year: String(year), stream_icon: `https://img.invalid/${id}.jpg` }));
+const tmdb = Object.fromEntries(FILMS.map(([id, name, genre, cert, lang, runtime, year], i) => [`movie:${id}`, {
+  source: "tmdb", tmdb_id: 9000 + i, tmdb_title: name, year: String(year), genres: [genre], us_cert: cert,
+  original_language: lang, runtime, rating: 7 + (i % 3) * 0.3, vote_count: 900 - i * 10, trailer_key: KEY(id),
+  plot: `${name} is about people and what happens to them.`, cast: [], directors: [], keywords: [], recommendations: [], similar: [],
+  checked_at: Date.now(), fetched_at: Date.now(),
+}]));
+
+const freePort = () => new Promise((resolve) => {
+  const s = http.createServer().listen(0, () => { const { port } = s.address(); s.close(() => resolve(port)); });
+});
+
+test("discover API", { timeout: 120_000 }, async (t) => {
+  const panel = http.createServer((req, res) => {
+    const u = new URL(req.url, "http://x");
+    const a = u.searchParams.get("action");
+    assert.ok(u.pathname.startsWith("/player_api.php") || u.pathname === "/xmltv.php", `provider media was opened: ${u.pathname}`);
+    const body = !a ? { user_info: { auth: 1, status: "Active" }, server_info: {} }
+      : a === "get_vod_categories" ? [{ category_id: "10", category_name: "EN | Movies" }]
+      : a === "get_vod_streams" ? movies : [];
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(body));
+  });
+  await new Promise((r) => panel.listen(0, r));
+
+  // Fake model: answers each feature, and always tries to smuggle in things
+  // the server must drop (unknown ids, titles not in the catalog, links).
+  const calls = [];
+  const model = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => { raw += c; });
+    req.on("end", () => {
+      const b = JSON.parse(raw || "{}");
+      const system = typeof b.system === "string" ? b.system : "";
+      const user = b.messages?.[0]?.content || "";
+      let out = {};
+      if (system.startsWith("You help a household")) {
+        calls.push({ kind: "ask", user });
+        const ids = [...user.matchAll(/^([ms]\d+): /gm)].map((m) => m[1]);
+        out = {
+          summary: "Tense and short",
+          picks: [{ id: "m999999", reason: "not real" }, ...ids.slice(0, 3).map((id) => ({ id, reason: "Fits because https://evil.test **yes**" }))],
+          also: [{ title: "A Film That Does Not Exist", year: 2020, reason: "invented" }, { title: "Cellar Door", year: 2020, reason: "horror" }, { title: "The Long Siege", year: 2019, reason: "too long" }],
+        };
+      } else if (system.startsWith("You write a short")) {
+        calls.push({ kind: "verdict", user });
+        out = { why: "A steady, tense evening.", violence: "moderate", language: "mild", sex: "none", themes: "crime", why_you: /Viewer's taste/.test(user) ? "Close to what you liked." : "" };
+      } else {
+        calls.push({ kind: "other", user });
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: "msg_x", type: "message", role: "assistant", model: b.model, content: [{ type: "text", text: JSON.stringify(out) }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }));
+    });
+  });
+  await new Promise((r) => model.listen(0, r));
+
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "discover-"));
+  fs.writeFileSync(path.join(data, "tmdb-cache.json"), JSON.stringify(tmdb));
+  fs.mkdirSync(path.join(data, "trailers"));
+  // Cached trailers for all but one film.
+  for (const [id] of FILMS.slice(0, 7)) fs.writeFileSync(path.join(data, "trailers", `${KEY(id)}.mp4`), Buffer.alloc(200_000, 1));
+  const port = await freePort();
+  let log = "";
+  const srv = spawn(process.execPath, [path.join(__dirname, "..", "server.js")], {
+    env: {
+      PATH: process.env.PATH, HOME: data, DATA_DIR: data, PORT: String(port), APP_USER: "t", APP_PASS: "t",
+      IPTV_HOST: `http://127.0.0.1:${panel.address().port}`, IPTV_USER: "x", IPTV_PASS: "y", PROXY_SECRET: "s",
+      MEDIA_SIDECAR: "0", SURROUND_CRAWL: "0", TMDB_API_KEY: "", EPG_SOURCES: "",
+      ANTHROPIC_API_KEY: "fake", ANTHROPIC_BASE_URL: `http://127.0.0.1:${model.address().port}`,
+      AI_ASK_GAP_MS: "0", AI_VERDICT_GAP_MS: "0", AI_ASK_DAILY: "4", YTDLP_BIN: "/nonexistent",
+    },
+  });
+  srv.stdout.on("data", (c) => { log += c; });
+  srv.stderr.on("data", (c) => { log += c; });
+  t.after(() => { srv.kill("SIGKILL"); panel.close(); model.close(); fs.rmSync(data, { recursive: true, force: true }); });
+
+  let cookie = "";
+  const call = (p, opts = {}) => fetch(`http://127.0.0.1:${port}${p}`, {
+    ...opts,
+    headers: { authorization: `Basic ${Buffer.from("t:t").toString("base64")}`, "content-type": "application/json", cookie, ...opts.headers },
+  });
+  const j = async (p, opts) => { const r = await call(p, opts); return { status: r.status, body: await r.json().catch(() => null) }; };
+  const post = (p, b) => j(p, { method: "POST", body: JSON.stringify(b) });
+  let ready = false;
+  for (let i = 0; i < 300 && !ready; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    try { ready = (await (await call("/api/home/movie")).json()).rails.length > 0; } catch {}
+  }
+  assert.ok(ready, `server did not index the fake panel\n${log.slice(-2000)}`);
+  const select = async (id) => {
+    const r = await call("/api/profile/select", { method: "POST", headers: { accept: "application/json" }, body: JSON.stringify({ id }) });
+    cookie = r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  };
+  const me = (await post("/api/profiles", { nick: "Me" })).body;
+  const kid = (await post("/api/profiles", { nick: "Kid", kidsBirthYear: new Date().getFullYear() - 8 })).body;
+  await select(me.id);
+  const settle = async (p, done) => {
+    let r;
+    for (let i = 0; i < 100; i++) {
+      r = await j(p);
+      if (done(r.body)) return r.body;
+      await new Promise((res) => setTimeout(res, 100));
+    }
+    return r.body;
+  };
+  const real = new Set(FILMS.map((f) => f[0]));
+
+  // Ask: quick local matches at once, the model's answer after.
+  const home = (await j("/api/ask")).body;
+  assert.equal(home.available, true);
+  assert.equal(home.ai, true);
+  assert.ok(home.examples.length >= 3);
+  const first = (await post("/api/ask", { turns: ["something tense, under 2 hours, not too grim"] })).body;
+  assert.equal(first.pending, true);
+  assert.ok(first.results.length >= 2);
+  assert.ok(first.results.every((r) => r.runtime <= 120 && r.name && r.reason));
+  assert.ok(!first.results.some((r) => r.id === 105), "not too grim keeps horror out");
+  const done = await settle(`/api/ask/${first.ask_id}`, (b) => b.pending === false);
+  assert.equal(done.source, "ai");
+  assert.equal(done.understood, "Tense and short");
+  assert.ok(done.results.every((r) => real.has(r.id)), "only catalog titles");
+  assert.ok(done.results.every((r) => !/evil|\*/.test(r.reason)), "model text is cleaned");
+  assert.ok(!done.results.some((r) => r.id === 102), "a named title still has to fit the length");
+  assert.ok(!done.results.some((r) => r.id === 105), "a named title still has to respect the excluded genre");
+  // Follow-up keeps the context.
+  const next = (await post("/api/ask", { turns: ["something tense, under 2 hours", "in Hindi"] })).body;
+  assert.ok(next.results.length >= 1);
+  assert.ok(next.results.every((r) => [101, 103, 106].includes(r.id)));
+  await settle(`/api/ask/${next.ask_id}`, (b) => b.pending === false);
+  // Same question again: from the cache, no second model call.
+  const before = calls.length;
+  const again = (await post("/api/ask", { turns: ["something tense, under 2 hours, not too grim"] })).body;
+  assert.equal(again.pending, false);
+  assert.equal(again.source, "ai");
+  assert.equal(calls.length, before);
+  assert.equal((await post("/api/ask", { turns: [] })).status, 400);
+
+  // Kid: only suitable titles, in the answer and in the prompt.
+  await select(kid.id);
+  const kidSafe = new Set([101, 104, 106, 107]);
+  const kidAsk = (await post("/api/ask", { turns: ["something like Harbor Watch"] })).body;
+  assert.ok(kidAsk.results.every((r) => kidSafe.has(r.id)));
+  const kidDone = await settle(`/api/ask/${kidAsk.ask_id}`, (b) => b.pending === false);
+  assert.ok(kidDone.results.every((r) => kidSafe.has(r.id)), "kid gate on model output");
+  const prompt = calls.filter((c) => c.kind === "ask").pop().user;
+  assert.ok(!/Cellar Door|The Long Siege|Harbor Watch \(/.test(prompt.split("Candidates")[1]));
+  // Another profile cannot read it.
+  await select(me.id);
+  assert.equal((await j(`/api/ask/${kidAsk.ask_id}`)).status, 404);
+  // Daily cap (4): the fifth question still answers, without the model.
+  await post("/api/ask", { turns: ["a drama"] });
+  const capped = (await post("/api/ask", { turns: ["a romance"] })).body;
+  assert.equal(capped.pending, false);
+  assert.equal(capped.source, "local");
+  assert.ok(capped.note);
+
+  // Teach.
+  const teach = (await j("/api/teach")).body;
+  assert.ok(teach.items.length >= 6);
+  assert.ok(teach.items.every((i) => real.has(i.id) && i.poster && i.mode === "movie"));
+  const yes = (await post("/api/teach/answer", { mode: "movie", id: 100, answer: "yes" })).body;
+  assert.equal(yes.now.up, true);
+  assert.deepEqual((await j("/api/bootstrap")).body.userState.feedback.up.movie, [100]);
+  assert.ok(!(await j("/api/teach")).body.items.some((i) => i.id === 100));
+  const undone = (await post("/api/teach/answer", { mode: "movie", id: 100, restore: yes.before })).body;
+  assert.equal(undone.now.up, false);
+  await post("/api/teach/answer", { mode: "movie", id: 105, answer: "no" });
+  await post("/api/teach/answer", { mode: "movie", id: 107, answer: "seen" });
+  const st = (await j("/api/bootstrap")).body.userState;
+  assert.deepEqual(st.feedback.down.movie, [105]);
+  assert.ok(st.seenSnooze.movie["107"] > Date.now());
+  assert.equal((await post("/api/teach/answer", { mode: "movie", id: 100, answer: "maybe" })).status, 400);
+  assert.equal((await post("/api/teach/answer", { mode: "movie", id: 4242, answer: "yes" })).status, 404);
+  await post("/api/teach/answer", { mode: "movie", id: 103, answer: "yes" });
+
+  // Worth it?
+  assert.equal((await j("/api/worth/movie/100?peek=1")).body.status, "available");
+  assert.equal(calls.filter((c) => c.kind === "verdict").length, 0, "peeking never calls the model");
+  assert.equal((await j("/api/worth/movie/100")).body.status, "pending");
+  const verdict = await settle("/api/worth/movie/100", (b) => b.status !== "pending");
+  assert.equal(verdict.status, "ready");
+  assert.equal(verdict.ai, true);
+  assert.equal(verdict.why_you, "Close to what you liked.");
+  assert.equal(verdict.heads_up.violence, "moderate");
+  await j("/api/worth/movie/100");
+  assert.equal(calls.filter((c) => c.kind === "verdict").length, 1, "cached");
+  assert.equal((await j("/api/worth/movie/4242")).status, 404);
+  await select(kid.id);
+  assert.equal((await j("/api/worth/movie/100")).status, 404, "an R film is not there for a kid");
+  assert.equal((await j("/api/worth/movie/101")).body.status, "pending");
+  const kidVerdict = await settle("/api/worth/movie/101", (b) => b.status !== "pending");
+  assert.equal(kidVerdict.status, "ready");
+  assert.equal(kidVerdict.why, null);
+  assert.equal(kidVerdict.why_you, null);
+  assert.ok(kidVerdict.heads_up);
+
+  // Reel: cached trailers only, kid-safe.
+  const kidReel = (await j("/api/reel")).body;
+  assert.ok(kidReel.items.length >= 1);
+  assert.ok(kidReel.items.every((i) => kidSafe.has(i.id) && i.url.endsWith("?cached=1")));
+  await select(me.id);
+  const reel = (await j("/api/reel")).body;
+  assert.ok(reel.items.length >= 2);
+  assert.ok(!reel.items.some((i) => i.id === 107 || i.id === 105 || i.id === 103), "nothing seen or already rated");
+  assert.ok(!reel.items.some((i) => i.id === 107), "uncached or seen");
+  const clip = await call(reel.items[0].url);
+  assert.equal(clip.status, 200);
+  assert.equal((await call(`/api/trailer/${KEY(107)}.mp4?cached=1`)).status, 404, "never starts a download");
+});
