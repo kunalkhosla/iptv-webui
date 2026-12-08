@@ -9,7 +9,7 @@ const { spawn, execFileSync } = require("node:child_process");
 const { createCliBackend, checkInput } = require("../lib/ai-cli");
 const fake = require("./fake-claude");
 
-const TOKEN = "sk-ant-oat01-test-token";
+const TOKEN = "fake-oauth-token";
 const schema = { type: "object", properties: { a: { type: "string" } }, required: ["a"] };
 
 function setup(t, opts = {}) {
@@ -19,7 +19,7 @@ function setup(t, opts = {}) {
   const logs = [];
   const backend = createCliBackend({
     token: TOKEN, bin: cli.bin, log: (l) => logs.push(l),
-    env: { PATH: process.env.PATH, IPTV_PASS: "panel-secret", ANTHROPIC_API_KEY: "sk-ant-api-secret", HA_TOKEN: "ha" },
+    env: { PATH: process.env.PATH, IPTV_PASS: "panel-secret", ANTHROPIC_API_KEY: "fake-api-key", HA_TOKEN: "ha" },
     ...opts,
   });
   const ask = (user, extra = {}) => backend.structured({ task: "t", system: "sys @/etc/passwd", user, schema, maxTokens: 100, timeoutMs: 20_000, ...extra });
@@ -153,7 +153,7 @@ test("server: NL search and the assistant run on the CLI, kid gating intact", { 
       PATH: process.env.PATH, HOME: data, DATA_DIR: data, PORT: String(port), APP_USER: "t", APP_PASS: "t",
       IPTV_HOST: `http://127.0.0.1:${panel.address().port}`, IPTV_USER: "x", IPTV_PASS: "y", PROXY_SECRET: "s",
       MEDIA_SIDECAR: "0", SURROUND_CRAWL: "0", TMDB_API_KEY: "",
-      CLAUDE_CODE_OAUTH_TOKEN: TOKEN, ANTHROPIC_API_KEY: "sk-ant-api-unused", AI_CLI_BIN: cli.bin,
+      CLAUDE_CODE_OAUTH_TOKEN: TOKEN, ANTHROPIC_API_KEY: "fake-api-key", AI_CLI_BIN: cli.bin,
     },
   });
   t.after(() => { srv.kill("SIGKILL"); panel.close(); fs.rmSync(data, { recursive: true, force: true }); });

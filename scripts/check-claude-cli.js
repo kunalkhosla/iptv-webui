@@ -60,7 +60,7 @@ const schema = { type: "object", properties: { a: { type: "string" } }, required
 async function main() {
   await new Promise((r) => api.listen(0, "127.0.0.1", r));
   const extraEnv = { ANTHROPIC_BASE_URL: `http://127.0.0.1:${api.address().port}` };
-  const backend = createCliBackend({ token: "sk-ant-oat01-not-a-token", extraEnv });
+  const backend = createCliBackend({ token: "fake-oauth-token", extraEnv });
   const ask = (user) => backend.structured({ task: "check", system: "check", user, schema, maxTokens: 100, timeoutMs: 60_000 });
   const secret = path.join(os.tmpdir(), "cc-check-file.txt");
   fs.writeFileSync(secret, MARKER, { mode: 0o644 });
