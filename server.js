@@ -16996,7 +16996,7 @@ app.get("/api/refine/candidates/:mode(movie|series)", (req, res) => {
 // so a double-tap can't run two Claude passes at once.
 const refineInFlight = new Set();
 const refineBuiltAt = new Map(); // profileId -> ms; a re-rank is two model calls
-const REFINE_COOLDOWN_MS = 5 * 60_000;
+const REFINE_COOLDOWN_MS = 2 * 60_000;
 app.post("/api/refine/rebuild", async (req, res) => {
   if (!ai.aiEnabled()) return res.json({ ok: false, error: "AI not configured" });
   const pid = req.profileId;
@@ -17007,11 +17007,10 @@ app.post("/api/refine/rebuild", async (req, res) => {
   if (refineInFlight.has(pid) || tasteRebuildRunning) return res.status(409).json({ ok: false, error: "already running" });
   if (Date.now() - (refineBuiltAt.get(pid) || 0) < REFINE_COOLDOWN_MS) return res.status(429).json({ ok: false, error: "cooldown" });
   refineInFlight.add(pid);
-  refineBuiltAt.set(pid, Date.now());
   try {
     const actx = getAccountForUser(getUserById(p.ownerUserId));
     const built = await accountStore.run(actx, () => buildTasteForProfile(p, { interactive: true }));
-    if (built) { tasteProfiles[pid] = built; saveTasteProfiles(); }
+    if (built) { tasteProfiles[pid] = built; saveTasteProfiles(); refineBuiltAt.set(pid, Date.now()); }
     res.json({ ok: true, built: !!built });
   } catch (e) {
     res.status(500).json({ ok: false, error: redactAllUrls(e.message) });

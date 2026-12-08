@@ -204,7 +204,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   assert.equal(verdict.why_you, "Close to what you liked.");
   assert.equal(verdict.heads_up.violence, "moderate");
   await j("/api/worth/movie/100");
-  assert.equal(calls().filter((c) => c.kind === "verdict").length, 1, "cached");
+  const notes = calls().filter((c) => c.kind === "verdict");
+  assert.equal(notes.length, 2, "the shared note and this profile's line, then cached");
+  assert.ok(!/Viewer's taste|Night Ferry/.test(notes[0].user), "the note everyone reads is written without anyone's taste");
+  assert.ok(/Viewer's taste/.test(notes[1].user));
   assert.equal((await j("/api/worth/movie/4242")).status, 404);
   await select(kid.id);
   assert.equal((await j("/api/worth/movie/100")).status, 404, "an R film is not there for a kid");

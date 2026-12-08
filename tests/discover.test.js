@@ -42,6 +42,20 @@ test("ask: kinds, years, negated genres, others", () => {
   assert.equal(parse("an hour and a half, under an hour and a half").maxRuntime, 90);
 });
 
+test("ask: everyday phrasing is not a title or a reversed limit", () => {
+  for (const q of ["I would like a thriller", "I like thrillers", "I feel like watching a thriller", "like a good thriller"]) {
+    const s = parse(q);
+    assert.equal(s.like, null, q);
+    assert.deepEqual(s.genres, ["Thriller"], q);
+  }
+  assert.equal(parse("movies like A Quiet Place").like, "a quiet place");
+  assert.equal(parse("I like Fauda").like, "fauda");
+  assert.equal(parse("no more than 2 hours").maxRuntime, 120);
+  assert.equal(parse("not longer than 90 minutes").maxRuntime, 90);
+  assert.equal(parse("not older than 2015").minYear, 2015);
+  assert.equal(parse("not older than 2015").maxYear, null);
+});
+
 test("ask: hard limits are hard", () => {
   const m = { mode: "movie", year: 2020, genres: ["Thriller"], lang: "en", runtime: 130, cert: "R" };
   assert.equal(d.fitsSpec(parse("under 2 hours"), m), false);

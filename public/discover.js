@@ -109,6 +109,7 @@ async function openAsk() {
   async function send(text) {
     const t = String(text || "").trim();
     if (!t) return;
+    input.focus(); // the chip that was pressed is about to be rebuilt
     const seq = ++A.seq;
     A.turns = [...A.turns, t].slice(-6);
     input.value = "";
@@ -197,6 +198,17 @@ async function teachLoad(T) {
 }
 
 function teachRender(T) {
+  const { body } = T;
+  // Rebuilt after every answer: keep the keyboard where it was.
+  const held = body.contains(document.activeElement) ? document.activeElement.textContent : null;
+  teachDraw(T);
+  if (held != null) {
+    const buttons = [...body.querySelectorAll("button:not(:disabled)")];
+    (buttons.find((b) => b.textContent === held) || buttons[0])?.focus();
+  }
+}
+
+function teachDraw(T) {
   const { body } = T;
   body.innerHTML = "";
   const it = T.items[T.i];
@@ -309,7 +321,7 @@ async function teachDone(T) {
 
 document.addEventListener("keydown", (e) => {
   const T = DISC.teach;
-  if (!T || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!T || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   const k = e.key.toLowerCase();
   const act = k === "arrowright" || k === "y" ? "yes" : k === "arrowleft" || k === "n" ? "no" : k === "arrowup" || k === "s" ? "seen" : k === "arrowdown" ? "skip" : null;
   if (act) { e.preventDefault(); teachAnswer(T, act === "skip" ? null : act); }
@@ -319,14 +331,24 @@ document.addEventListener("keydown", (e) => {
 // ── "Worth it?" on a title page ─────────────────────────────────────────────
 const WORTH_LEVEL = { none: "None", mild: "Mild", moderate: "Moderate", strong: "Strong", unknown: "Not sure" };
 let _worthSeq = 0;
+let _worthKey = null;
+// A title page is opening: drop the previous title's note at once.
+function discoverWorthReset() {
+  _worthSeq++;
+  _worthKey = null;
+  const btn = document.getElementById("series-worth-btn");
+  const box = document.getElementById("series-worth");
+  if (btn) btn.hidden = true;
+  if (box) { box.hidden = true; box.innerHTML = ""; }
+}
 function discoverWorth(mode, item) {
   const btn = document.getElementById("series-worth-btn");
   const box = document.getElementById("series-worth");
-  if (!btn || !box) return;
-  const seq = ++_worthSeq;
-  btn.hidden = true;
-  box.hidden = true;
-  box.innerHTML = "";
+  // The details can be applied twice; a note already asked for stays.
+  if (!btn || !box || _worthKey === `${mode}:${item.id}`) return;
+  discoverWorthReset();
+  _worthKey = `${mode}:${item.id}`;
+  const seq = _worthSeq;
   if (!["movie", "series", "disk"].includes(mode)) return;
   const url = `/api/worth/${mode}/${item.id}`;
   const alive = () => seq === _worthSeq;
@@ -385,6 +407,7 @@ function discoverWorth(mode, item) {
 // Cached trailer clips only: nothing here opens a stream until Play is chosen.
 async function openReel() {
   closeReel();
+  const opener = document.activeElement;
   if (el.video && !el.video.paused) el.video.pause();
   const back = xEl("div", "reel");
   back.setAttribute("role", "dialog");
@@ -416,7 +439,7 @@ async function openReel() {
   row.append(playBtn, listBtn, skip, exit);
   back.append(video, info, row);
   document.body.append(back);
-  const R = DISC.reel = { back, video, name, meta, playBtn, listBtn, skip, items: [], i: -1, seen: [], loading: false, failed: 0 };
+  const R = DISC.reel = { back, video, name, meta, playBtn, listBtn, skip, opener, items: [], i: -1, seen: [], loading: false, failed: 0 };
   video.onended = () => reelStep(R);
   video.onplaying = () => { R.failed = 0; };
   // A clip that will not play is skipped; three in a row means none will.
@@ -467,7 +490,13 @@ function reelStep(R) {
   reelListLabel(R);
   R.video.src = it.url;
   // A browser may refuse sound without a fresh click: play muted then.
-  R.video.play().catch(() => { R.video.muted = true; R.video.controls = true; R.video.play().catch(() => {}); });
+  R.video.play().catch((err) => {
+    // Skipping aborts the previous play(): only a refusal means "no sound".
+    if (err?.name !== "NotAllowedError") return;
+    R.video.muted = true;
+    R.video.controls = true;
+    R.video.play().catch(() => {});
+  });
 }
 
 function closeReel() {
@@ -477,13 +506,23 @@ function closeReel() {
   R.video.removeAttribute("src");
   R.video.load();
   R.back.remove();
+  if (R.opener?.isConnected) R.opener.focus();
 }
 
 document.addEventListener("keydown", (e) => {
   const R = DISC.reel;
   if (!R) return;
+  // Browser shortcuts stay the browser's, and nothing behind the reel hears keys.
+  if (e.metaKey || e.ctrlKey || e.altKey) { e.stopPropagation(); return; }
   const k = e.key.toLowerCase();
-  if (k === "escape") { e.preventDefault(); closeReel(); }
+  if (e.repeat && k !== "tab") { e.preventDefault(); e.stopPropagation(); return; }
+  if (k === "tab") {
+    const buttons = [...R.back.querySelectorAll("button:not([hidden])")];
+    const at = buttons.indexOf(document.activeElement);
+    e.preventDefault();
+    buttons[(at + (e.shiftKey ? buttons.length - 1 : 1)) % buttons.length]?.focus();
+  }
+  else if (k === "escape") { e.preventDefault(); closeReel(); }
   else if (k === "arrowright" || k === "n") { e.preventDefault(); reelStep(R); }
   else if (k === "p") { e.preventDefault(); R.playBtn.click(); }
   else if (k === "l") { e.preventDefault(); R.listBtn.click(); }

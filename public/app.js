@@ -6024,6 +6024,7 @@ function restoreDiskSeriesOnlyButtons() {
 }
 
 async function openMovie(s, mode = "movie") {
+  if (typeof discoverWorthReset === "function") discoverWorthReset();
   saveScroll();
   stopAllPreviews();
   // Switch to the item's mode so updateUrl() builds the right path
@@ -6228,6 +6229,7 @@ function closeMovie() {
 // state.openSeriesData so changing the dropdown can re-render without
 // re-fetching the panel info.
 async function openSeries(s) {
+  if (typeof discoverWorthReset === "function") discoverWorthReset();
   saveScroll();
   stopAllPreviews();
   clearNewEpisodes(s.id);
@@ -6349,6 +6351,7 @@ async function openSeries(s) {
 // shape, so the season dropdown / episode rows / thumbnails all work
 // unmodified.
 async function openDiskSeriesGroup(s) {
+  if (typeof discoverWorthReset === "function") discoverWorthReset();
   saveScroll();
   stopAllPreviews();
   if (state.mode !== "disk") {
