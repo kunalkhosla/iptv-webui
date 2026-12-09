@@ -20232,6 +20232,7 @@ app.put("/api/cameras/snooze", cameraOwnerOnly, cameraJson, (req, res) => {
   if (!camerasLib.DEVICE_RE.test(dev)) return res.status(400).json({ error: "bad device" });
   if (!cameraSettingsLimit.allow(req.user.id)) return res.status(429).json({ error: "slow down" });
   const d = remote.get(req.user.id, dev);
+  if (!d) return res.status(404).json({ error: "no_device" });
   const key = `${req.user.id}:${dev}`;
   const mode = String(req.body?.mode || "");
   const now = Date.now();

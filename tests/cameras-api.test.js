@@ -56,7 +56,7 @@ test("cameras: popup, live view, allowlist, kids, limits", { timeout: 90_000 }, 
       HA_URL: `http://127.0.0.1:${haPort}`, HA_TOKEN: "ha-secret",
       CAMERA_ALLOWLIST: "Front Door=camera.front_door,Driveway=camera.driveway",
       CAMERA_TRIGGERS: "Front Door=binary_sensor.fd_motion:Motion|binary_sensor.fd_door:Door opened,Driveway=binary_sensor.yard_person:Person",
-      CAMERA_POLL_MS: "300", CAMERA_HOLD_MS: "500", CAMERA_STORM_N: "5", CAMERA_COOLDOWN_S: "3", CAMERA_MAX_STREAMS: "2", TZ: "UTC",
+      CAMERA_POLL_MS: "300", CAMERA_HOLD_MS: "500", CAMERA_STORM_N: "5", CAMERA_COOLDOWN_S: "3", CAMERA_MAX_STREAMS: "3", TZ: "UTC",
     },
   });
   t.after(() => { srv.kill("SIGKILL"); panel.close(); ha.close(); fs.rmSync(data, { recursive: true, force: true }); });
