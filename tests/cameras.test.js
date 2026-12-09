@@ -250,6 +250,7 @@ test("readStreamFrames: ffmpeg multipart output becomes whole frames, abort kill
   assert.deepEqual(got.length, 2);
   assert.ok(args.join(" ").includes("fps=12") && args.join(" ").includes("min(480,iw)"));
   assert.ok(!args.join(" ").includes("Bearer"));
+  assert.ok(args.indexOf("-re") >= 0 && args.indexOf("-re") < args.indexOf("-i"), "paced at native rate, before -i");
   ctl.abort();
   await done;
   assert.ok(killed);
