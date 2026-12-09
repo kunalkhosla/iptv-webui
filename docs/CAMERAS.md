@@ -19,6 +19,8 @@ Needs `HA_URL` and `HA_TOKEN` (the same pair reminders use; read-only use here).
 | `CAMERA_STORM_N` | 6. More counted triggers than this in 10 minutes pauses all popups for 15 minutes, with one notice on the TVs |
 | `CAMERA_POPUP_S` | 20. Default popup length (a device can choose 5 to 60) |
 | `CAMERA_MAX_STREAMS` | 3. Concurrent live views, all devices |
+| `CAMERA_FPS` | 10. Live view frame rate (1 to 25) |
+| `CAMERA_WIDTH` | 640. Live view width in px; never scaled up (1920 max) |
 | `CAMERA_POLL_MS` | 1500. Sensor poll; only runs while a TV that wants popups is on screen |
 | `CAMERA_TZ` | Time zone for quiet hours (default `TZ`) |
 
@@ -48,14 +50,26 @@ a random id and an expiry, bound to the login and the profile that opened it,
 (`X-Frame-Seq`; 204 when none came, 410 when the token is gone). The client
 keeps re-opening a view that outlives its token.
 
-The server holds one source per camera while somebody watches it: HA's MJPEG
-stream (`camera_proxy_stream`), else stills (`camera_proxy`), thinned to about
-2 frames a second and scaled to 960 px wide by ffmpeg (stdin to stdout). The
-source stops 3 s after the last viewer. The HA token stays in the server.
+The server holds one source per camera while somebody watches it, and starts it
+when a popup is sent so the first frame is there when the TV opens its view
+(held 6 s without a viewer). Source order:
+
+1. HA's HLS stream (websocket `camera/stream`, then one ffmpeg that decodes, thins
+   to `CAMERA_FPS` and scales to `CAMERA_WIDTH`). Real video, about 10 fps.
+2. HA's MJPEG proxy (`camera_proxy_stream`), thinned to 2 a second.
+3. Stills (`camera_proxy`), 1 a second.
+
+2 and 3 are the fallback when HLS gives no frames. Point `CAMERA_ALLOWLIST` at
+the camera's low-resolution (`*_fluent`) stream: the popup is a quarter of the
+screen, and a 4K main stream means ~1 frame a second from HA's proxy and a
+~9 s start. A `*_clear` entity works but is slow to start. Fluent entities have
+no working `camera_proxy` still in HA (HTTP 500), so only HLS serves them. The
+source stops 3 s after the last viewer. The HA token stays in the server; the
+HLS URL (a short-lived HA stream token) is on the ffmpeg command line only.
 
 ## Access
 
 Owner login only (other accounts and the automation login get 404), the usual
 session, profile and PIN rules apply (a locked profile has no API access), and
 kid profiles may use exactly these cameras. Limits: 30 opens a minute per login,
-8 frames a second per token, `CAMERA_MAX_STREAMS` concurrent (503 `busy`).
+30 frames a second per token, `CAMERA_MAX_STREAMS` concurrent (503 `busy`).

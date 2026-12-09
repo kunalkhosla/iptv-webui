@@ -207,3 +207,80 @@ test("rate limiter", () => {
   t += 1001;
   assert.equal(r.allow("a"), true);
 });
+
+test("ha client: streamUrl asks HA's websocket for the HLS stream and never leaks the token", async () => {
+  const sent = [];
+  class FakeWS {
+    constructor(url) { this.url = url; setTimeout(() => this.onmessage({ data: JSON.stringify({ type: "auth_required" }) }), 0); }
+    send(s) {
+      const m = JSON.parse(s); sent.push(m);
+      if (m.type === "auth") setTimeout(() => this.onmessage({ data: JSON.stringify({ type: "auth_ok" }) }), 0);
+      if (m.type === "camera/stream") setTimeout(() => this.onmessage({ data: JSON.stringify({ id: 1, type: "result", success: true, result: { url: "/api/hls/abc/master_playlist.m3u8" } }) }), 0);
+    }
+    close() { this.closed = true; }
+  }
+  const ha = c.createHaClient({ base: "http://ha:1", token: "SECRET", WebSocketImpl: FakeWS });
+  const url = await ha.streamUrl({ entity: "camera.cam_a" });
+  assert.equal(url, "http://ha:1/api/hls/abc/master_playlist.m3u8");
+  assert.ok(!url.includes("SECRET"));
+  assert.deepEqual(sent.map((m) => m.type), ["auth", "camera/stream"]);
+  await assert.rejects(ha.streamUrl({ entity: "light.kitchen" }));
+});
+
+test("readStreamFrames: ffmpeg multipart output becomes whole frames, abort kills it", async () => {
+  const { EventEmitter } = require("node:events");
+  let killed = false, args;
+  const spawnImpl = (_bin, a) => {
+    args = a;
+    const p = new EventEmitter();
+    p.stdout = new EventEmitter();
+    p.kill = () => { killed = true; setImmediate(() => p.emit("close")); };
+    setImmediate(() => {
+      const part = (j) => Buffer.concat([Buffer.from(`--khouchcam\r\nContent-type: image/jpeg\r\nContent-length: ${j.length}\r\n\r\n`), j, Buffer.from("\r\n")]);
+      const all = Buffer.concat([part(jpeg(200, 1)), part(jpeg(300, 2))]);
+      p.stdout.emit("data", all.subarray(0, 120)); // split mid-frame
+      p.stdout.emit("data", all.subarray(120));
+    });
+    return p;
+  };
+  const got = [];
+  const ctl = new AbortController();
+  const done = c.readStreamFrames("http://ha/api/hls/x/master_playlist.m3u8", (j) => got.push(j.length), { signal: ctl.signal, spawnImpl, fps: 12, width: 480 });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(got.length, 2);
+  assert.ok(args.join(" ").includes("fps=12") && args.join(" ").includes("min(480,iw)"));
+  assert.ok(!args.join(" ").includes("Bearer"));
+  ctl.abort();
+  await done;
+  assert.ok(killed);
+});
+
+test("frame hub: prefers the HLS stream, falls back when it yields nothing, warm keeps it up", async () => {
+  const cam = { id: "yard", entity: "camera.cam_b" };
+  let hlsFrames = true, urls = 0, snaps = 0, watching = false;
+  const ha = {
+    async streamUrl() { urls++; return "http://ha/api/hls/x/master_playlist.m3u8"; },
+    async mjpeg() { throw new Error("no mjpeg (500)"); },
+    async snapshot() { snaps++; return jpeg(400, 9); },
+  };
+  const readStream = async (_u, onFrame, { signal }) => {
+    if (!hlsFrames) return;
+    let i = 0;
+    while (!signal.aborted) { onFrame(jpeg(500, ++i % 250)); await new Promise((r) => setTimeout(r, 10)); }
+  };
+  const hub = c.createFrameHub({ ha, watched: () => watching, readStream, scale: async (b) => b, stillGapMs: 100, lingerMs: 200 });
+  hub.warm(cam, 1500);
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.equal(hub.active(), 1, "warm hub survives without a viewer");
+  assert.equal(hub.mode(cam.id), "hls");
+  const f = await hub.next(cam, 0);
+  assert.ok(f && f.jpg.length === 504, "hls frames are published as they come");
+  assert.equal(snaps, 0);
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.equal(hub.active(), 0, "gone after warm window plus linger");
+
+  hlsFrames = false; watching = true;
+  const g = await hub.next(cam, 0);
+  assert.ok(g && snaps >= 1, "falls back to stills when hls gives no frames");
+  hub.stopAll();
+});

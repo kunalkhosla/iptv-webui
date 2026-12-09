@@ -20146,10 +20146,10 @@ const cameraOwnerOnly = (req, res, next) => {
 const cameraHa = cameraCfg.enabled ? camerasLib.createHaClient({ base: cameraCfg.base, token: cameraCfg.token }) : null;
 const cameraLeases = camerasLib.createStreamLeases({ secret: PROXY_SECRET, maxStreams: cameraCfg.maxStreams });
 const cameraFrames = cameraCfg.enabled
-  ? camerasLib.createFrameHub({ ha: cameraHa, watched: (id) => cameraLeases.watching(id), log: (m) => console.warn(`[cameras] ${m}`) })
+  ? camerasLib.createFrameHub({ ha: cameraHa, fps: cameraCfg.fps, width: cameraCfg.width, watched: (id) => cameraLeases.watching(id), log: (m) => console.warn(`[cameras] ${m}`) })
   : null;
 const cameraOpenLimit = camerasLib.createRateLimiter({ max: 30, windowMs: 60_000 });
-const cameraFrameLimit = camerasLib.createRateLimiter({ max: 40, windowMs: 5_000 });
+const cameraFrameLimit = camerasLib.createRateLimiter({ max: 150, windowMs: 5_000 });
 const cameraSettingsLimit = camerasLib.createRateLimiter({ max: 30, windowMs: 60_000 });
 
 app.get("/api/cameras", cameraOwnerOnly, (req, res) => {
@@ -20280,6 +20280,7 @@ async function cameraTick() {
     for (const ev of events) {
       for (const { d, s } of cameraTargets()) {
         if (!s.cameras.includes(ev.camera.id) || camerasLib.inQuietHours(s.quiet, Date.now(), cameraCfg.tz)) continue;
+        cameraFrames.warm(ev.camera);
         remote.send(d, { type: "camera", camera: ev.camera.id, name: ev.camera.name, label: ev.label, durationMs: s.durationS * 1000 });
         console.log(`[cameras] popup ${ev.camera.id} (${ev.label}) -> ${d.name}`);
       }

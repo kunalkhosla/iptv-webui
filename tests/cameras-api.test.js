@@ -199,10 +199,11 @@ test("cameras: popup, live view, allowlist, kids, limits", { timeout: 90_000 }, 
   // Close: the upstream stream stops, the token is dead.
   await post("/api/cameras/close/" + encodeURIComponent(o1.body.token), {});
   assert.equal((await frame(o1.body.token)).status, 410);
-  await until("upstream stopped", async () => streamsOpen === 0, 120);
+  await until("upstream stopped", async () => streamsOpen === 0, 200);
 
   // HA only ever saw allowlisted entities, always with the token.
-  for (const h of haHits) {
+  // (The HLS attempt dials HA's websocket, which authenticates with a message, not a header; this fake has none.)
+  for (const h of haHits.filter((x) => x.url !== "/api/websocket")) {
     assert.equal(h.auth, "Bearer ha-secret");
     assert.match(h.url, /^\/api\/(states\/binary_sensor\.(fd_motion|fd_door|yard_person)|camera_proxy(_stream)?\/camera\.(front_door|driveway))$/);
   }
