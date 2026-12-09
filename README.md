@@ -78,6 +78,7 @@ the features marked "owner only", work only for the owner's panel account.
 | Surprise trailers | Cached trailers back to back, picked for the profile |
 | One tile per title | Language and quality copies are grouped, with a "Watch in" picker in the apps. [VARIANTS](docs/VARIANTS.md) |
 | Weekly picks | Per profile: 8 picks with reasons each week, themed shelves, New for you, Hidden gems. Picks and shelves need the AI key. [WEEKLY_PICKS](docs/WEEKLY_PICKS.md) |
+| Ambient mode | The TV app's idle slideshow of library artwork: one cached, profile-gated list per profile. [AMBIENT](docs/AMBIENT.md) |
 | Seasonal recommendations | A holiday shelf as the day nears, and picks that know the date and season. [VIEWING_CONTEXT](docs/VIEWING_CONTEXT.md) |
 | Title links | `/open/<movie, series, disk or live>/<id>` opens a page and never auto-plays. [OPEN_LINKS](docs/OPEN_LINKS.md) |
 | Surround | 5.1 / 7.1 / Atmos badges, rail and filter, owner only and only where the audio is known. [SURROUND](docs/SURROUND.md) |

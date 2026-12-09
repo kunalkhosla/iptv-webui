@@ -15238,6 +15238,49 @@ app.get("/api/weekly-picks", async (req, res) => {
     res.status(500).json({ error: "failed" });
   }
 });
+// Ambient mode (TV): artwork refs for the idle slideshow. Built from this
+// profile's own home payloads (same language / category / kid gating), then
+// cached 10 min. Sizes: w1280 backdrop (the hero size, so already cached on the TV), w342 poster (a 1080p TV needs no
+// larger). Reads only cached TMDB art; no crawl, no panel call.
+const ambientLib = require("./lib/ambient");
+const ambientCache = new Map(); // `${profileId}|${source}` -> { at, items }
+const AMBIENT_TTL_MS = 10 * 60 * 1000;
+app.get("/api/ambient", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const profile = req.profileId && findProfile(req.profileId);
+  if (!profile) return res.status(400).json({ error: "no profile" });
+  const source = ambientLib.SOURCES.includes(String(req.query.source)) ? String(req.query.source) : "recommended";
+  const key = `${profile.id}|${profile.kidsBirthYear || 0}|${source}`;
+  const hit = ambientCache.get(key);
+  if (hit && Date.now() - hit.at < AMBIENT_TTL_MS) return res.json({ source, items: hit.items });
+  try {
+    const homes = await Promise.all(["movie", "series"].map(async (mode) => ({ mode, payload: await mcpApi(req, `/api/home/${mode}`) })));
+    const kidBlocked = makeKidsBlocker(profile);
+    const items = ambientLib.pickAmbient({
+      homes, source,
+      art: (mode, tile) => {
+        const t = tmdbCache[`${mode}:${tile.id}`];
+        if (!t) return null;
+        return {
+          name: t.tmdb_title || cleanPanelTitle(tile.name) || tile.name,
+          year: t.year || tile.year || null,
+          rating: t.rating ? Math.round(t.rating * 10) / 10 : null,
+          us_cert: effCert(t) || null,
+          tagline: t.tagline || null,
+          backdrop: t.backdrop_path ? `${TMDB_IMG_BASE}/w1280${t.backdrop_path}` : null,
+          poster: t.poster_path ? `${TMDB_IMG_BASE}/w342${t.poster_path}` : null,
+        };
+      },
+      blocked: (mode, tile, a) => kidBlocked({ us_cert: a.us_cert }),
+    });
+    if (ambientCache.size > 200) ambientCache.clear();
+    if (items.length) ambientCache.set(key, { at: Date.now(), items });
+    res.json({ source, items });
+  } catch (e) {
+    console.warn(`[ambient] ${e.message}`);
+    res.status(500).json({ error: "failed" });
+  }
+});
 app.post("/api/weekly-picks/refresh", async (req, res) => {
   const profile = req.profileId && findProfile(req.profileId);
   if (!profile) return res.status(400).json({ error: "no profile" });
