@@ -10,7 +10,7 @@ const { spawn } = require("node:child_process");
 const { pickAmbient } = require("../lib/ambient");
 
 const tile = (id, extra = {}) => ({ id, name: `T${id}`, ...extra });
-const art = (mode, t) => (t.noart ? null : { name: t.name, year: "2020", rating: 7.1, us_cert: t.cert || "G", backdrop: `b${t.id}`, poster: `p${t.id}` });
+const art = (mode, t) => (t.noart ? null : { name: t.name, year: "2020", rating: 7.1, us_cert: t.cert || "G", backdrop: `b${t.id}`, poster: `p${t.id}`, logo: t.id === 4 ? "L4" : undefined });
 const homes = [
   { mode: "movie", payload: { hero: [tile(1)], rails: [
     { title: "Continue Watching", items: [tile(2), tile(3, { noart: true })] },
@@ -35,6 +35,8 @@ test("blocked titles never appear, items carry sized art, list is capped and int
   const one = pickAmbient({ homes, source: "recommended", art }).find((x) => x.id === 4);
   assert.equal(one.reason, "Because");
   assert.equal(one.backdrop, "b4");
+  assert.equal(one.logo, "L4");
+  assert.equal(pickAmbient({ homes, source: "recommended", art }).find((x) => x.id === 1).logo, null);
   assert.equal(pickAmbient({ homes, source: "everything", art, max: 2 }).length, 2);
   const mix = pickAmbient({ homes, source: "everything", art, rand: () => 0.99 });
   assert.notEqual(mix[0].mode, mix[1].mode);

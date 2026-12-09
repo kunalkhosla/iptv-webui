@@ -7,7 +7,7 @@ one lightweight list of artwork per profile.
 ## API
 
 `GET /api/ambient?source=recommended|continue|everything` ->
-`{ source, items: [{ mode, id, name, year, rating, us_cert, tagline, reason, backdrop, poster }] }`
+`{ source, items: [{ mode, id, name, year, rating, us_cert, tagline, reason, backdrop, poster, logo }] }`
 
 - `recommended` (default): the profile's Home hero, Continue Watching, For You, Tonight's pick,
   Weekly picks, New for you, Hidden gems and themed shelves.
@@ -16,7 +16,7 @@ one lightweight list of artwork per profile.
 - An unknown `source` is `recommended`. At most 36 items, movies and series interleaved, a new
   order on every refresh; a title appears once.
 - `backdrop` is the TMDB w1280 image (the size the hero uses, so the TV often has it cached),
-  `poster` is w342; either can be null, never both. `reason` is the weekly-pick line, if any.
+  `poster` is w342; either can be null, never both. `reason` is the weekly-pick line, if any. `logo` is the title-logo PNG (same URL the hero uses) when the cache already holds one, else null; nothing is fetched for it.
 - Nothing is fetched from TMDB or the panel: art paths come from the TMDB cache already on
   disk, and a title without cached art is left out.
 

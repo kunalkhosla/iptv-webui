@@ -15269,6 +15269,7 @@ app.get("/api/ambient", async (req, res) => {
           tagline: t.tagline || null,
           backdrop: t.backdrop_path ? `${TMDB_IMG_BASE}/w1280${t.backdrop_path}` : null,
           poster: t.poster_path ? `${TMDB_IMG_BASE}/w342${t.poster_path}` : null,
+          logo: logoUrl(t.logo),
         };
       },
       blocked: (mode, tile, a) => kidBlocked({ us_cert: a.us_cert }),
