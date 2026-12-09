@@ -46,7 +46,7 @@ others". `turns` in the answer is what was kept.
    filter on the copy shown: a native title or a copy dubbed / tagged in it
    (never the original-language copy of a title that merely has a dub). The model
    is told the language, the header keeps it, and when fewer than 6 titles match
-   `note` says "Only N Hindi titles in the library match." instead of padding.
+   `note` says "Only N Hindi titles match." instead of padding.
 2. The catalog is ranked against that; the top matches are returned at once.
 3. The best 90 go to the model, which picks and gives a one-line reason, and may
    name other titles. A pick must be an id it was given; a named title is used
