@@ -20,14 +20,19 @@ const FILMS = [
   [106, "Second Innings", "Drama", "PG", "hi", 118, 2018],
   [107, "Orchard Road", "Romance", "PG", "en", 101, 2017],
 ];
+// A Hindi-dubbed copy of film 100 (same TMDB id), named the way the panel does.
+const DUB = 108;
 const KEY = (id) => `fakekey${id}x`; // 11 chars, a valid trailer key
 const movies = FILMS.map(([id, name, , , , , year]) => ({ stream_id: id, name: `${name} (${year})`, category_id: "10", container_extension: "mp4", year: String(year), stream_icon: `https://img.invalid/${id}.jpg` }));
+movies.push({ stream_id: DUB, name: "Harbor Watch (Hindi) (2021)", category_id: "10", container_extension: "mp4", year: "2021", stream_icon: `https://img.invalid/${DUB}.jpg` });
 const tmdb = Object.fromEntries(FILMS.map(([id, name, genre, cert, lang, runtime, year], i) => [`movie:${id}`, {
   source: "tmdb", tmdb_id: 9000 + i, tmdb_title: name, year: String(year), genres: [genre], us_cert: cert,
   original_language: lang, runtime, rating: 7 + (i % 3) * 0.3, vote_count: 900 - i * 10, trailer_key: KEY(id),
   plot: `${name} is about people and what happens to them.`, cast: [], directors: [], keywords: [], recommendations: [], similar: [],
   checked_at: Date.now(), fetched_at: Date.now(),
 }]));
+
+tmdb[`movie:${DUB}`] = { ...tmdb["movie:100"] };
 
 const freePort = () => new Promise((resolve) => {
   const s = http.createServer().listen(0, () => { const { port } = s.address(); s.close(() => resolve(port)); });
@@ -146,7 +151,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   // Follow-up keeps the context.
   const next = (await post("/api/ask", { turns: ["something tense, under 2 hours", "in Hindi"] })).body;
   assert.ok(next.results.length >= 1);
-  assert.ok(next.results.every((r) => [101, 103, 106].includes(r.id)));
+  assert.ok(next.results.every((r) => [101, 103, 106, DUB].includes(r.id)));
   await settle(`/api/ask/${next.ask_id}`, (b) => b.pending === false);
   // Same question again: from the cache, no second model call.
   const before = calls().length;
@@ -212,6 +217,18 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   assert.ok(spoken.results.length && spoken.results.every((r) => [101, 106, 107].includes(r.id)));
   const limited = (await post("/api/ask", { turns: [], with: [kid.id], max_runtime: 100, language: "hi" })).body;
   assert.deepEqual(limited.results.map((r) => r.id), [101]);
+  // A Hindi request is a hard filter: native Hindi titles and Hindi-dubbed copies only,
+  // shown as the Hindi copy; never an original-language copy; the model is told.
+  const hiAsk = (await post("/api/ask", { turns: ["something tense"], language: "hi" })).body;
+  assert.match(hiAsk.understood, /Hindi/);
+  const hiDone = await settle(`/api/ask/${hiAsk.ask_id}`, (b) => b.pending === false);
+  const hiOk = new Set([101, 103, 106, DUB]);
+  assert.ok(hiDone.results.length && hiDone.results.every((r) => hiOk.has(r.id)), JSON.stringify(hiDone.results.map((r) => r.id)));
+  assert.match(hiDone.understood, /Hindi/);
+  const hiPrompt = calls().filter((c) => c.kind === "ask").pop().user;
+  assert.match(hiPrompt, /Required language: Hindi/);
+  const hiLines = hiPrompt.split("Candidates")[1];
+  assert.ok(!/Orchard Road|The Long Siege|Little Rockets|Cellar Door/.test(hiLines), "no English-only filler in the pool");
   const stranger = (await post("/api/ask", { turns: ["a drama"], with: ["nobody"] })).body;
   assert.ok(!/with /.test(stranger.understood || ""), "only this account's profiles count");
   assert.equal((await call("/api/movie-night/options")).status, 404);
