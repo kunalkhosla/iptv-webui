@@ -107,7 +107,7 @@ test("snoozes: time, until the title stops, resume", () => {
 
 test("leases: bound to user + profile, expire, close, cap, idle, replace", () => {
   let t = 1_700_000_000_000;
-  const L = c.createStreamLeases({ secret: "s", maxStreams: 2, ttlMs: 90_000, idleMs: 15_000, now: () => t });
+  const L = c.createStreamLeases({ secret: "s", maxStreams: 3, ttlMs: 90_000, idleMs: 15_000, now: () => t });
   const o = (n, extra = {}) => L.open({ userId: "u", profileId: "p", deviceId: `dev-${n}-aaaaaa`, cameraId: "yard", ...extra });
   const a = o(1);
   assert.ok(a.ok);
@@ -119,7 +119,9 @@ test("leases: bound to user + profile, expire, close, cap, idle, replace", () =>
   const forged = a.token.replace(/\.\d+\./, `.${t + 9e9}.`);
   assert.equal(L.get(forged, "u", "p"), null, "exp is signed");
   assert.ok(o(2).ok);
-  assert.deepEqual(o(3), { ok: false, error: "busy" }, "cap");
+  assert.deepEqual(o(3), { ok: false, error: "busy" }, "one profile cannot hold every slot");
+  assert.ok(o(4, { profileId: "q" }).ok);
+  assert.deepEqual(o(5, { profileId: "r" }), { ok: false, error: "busy" }, "global cap");
   assert.ok(o(1).ok, "same device + camera replaces its own lease");
   assert.equal(L.get(a.token, "u", "p"), null);
   t += 20_000;
