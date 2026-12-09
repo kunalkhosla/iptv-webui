@@ -21,6 +21,7 @@ Needs `HA_URL` and `HA_TOKEN` (the same pair reminders use; read-only use here).
 | `CAMERA_MAX_STREAMS` | 3. Concurrent live views, all devices |
 | `CAMERA_FPS` | 10. Live view frame rate (1 to 25) |
 | `CAMERA_WIDTH` | 640. Live view width in px; never scaled up (1920 max) |
+| `CAMERA_RTSP` | `Name=rtsp://user:pass@nvr:554/h264Preview_04_sub,...`. The camera's / NVR's own sub stream, used for video instead of HA (about 0.5 s behind live). Holds credentials: only in the server `.env`, never logged, never sent to a client. It is an ffmpeg argument, so it shows in `docker top` inside the host. URL-encode special characters in the password |
 | `CAMERA_POLL_MS` | 1500. Sensor poll; only runs while a TV that wants popups is on screen |
 | `CAMERA_TZ` | Time zone for quiet hours (default `TZ`) |
 
@@ -54,12 +55,13 @@ The server holds one source per camera while somebody watches it, and starts it
 when a popup is sent so the first frame is there when the TV opens its view
 (held 6 s without a viewer). Source order:
 
+0. The camera's own RTSP sub stream (`CAMERA_RTSP`; one ffmpeg, tcp, low delay, thinned and scaled like HLS). No HA, no segments: real time. HA is then only the trigger.
 1. HA's HLS stream (websocket `camera/stream`, then one ffmpeg that decodes, thins
-   to `CAMERA_FPS` and scales to `CAMERA_WIDTH`). Real video, about 10 fps.
+   to `CAMERA_FPS` and scales to `CAMERA_WIDTH`). Real video, about 10 fps, but HA cuts it into ~8 s segments so it runs about one segment behind live (ffmpeg is paced with `-re`; without it the frames arrive in an 8 s burst then freeze).
 2. HA's MJPEG proxy (`camera_proxy_stream`), thinned to 2 a second.
 3. Stills (`camera_proxy`), 1 a second.
 
-2 and 3 are the fallback when HLS gives no frames. Point `CAMERA_ALLOWLIST` at
+Everything after RTSP is the fallback when the source before it gives no frames. Point `CAMERA_ALLOWLIST` at
 the camera's low-resolution (`*_fluent`) stream: the popup is a quarter of the
 screen, and a 4K main stream means ~1 frame a second from HA's proxy and a
 ~9 s start. A `*_clear` entity works but is slow to start. Fluent entities have

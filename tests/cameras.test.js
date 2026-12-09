@@ -285,3 +285,58 @@ test("frame hub: prefers the HLS stream, falls back when it yields nothing, warm
   assert.ok(g && snaps >= 1, "falls back to stills when hls gives no frames");
   hub.stopAll();
 });
+
+test("CAMERA_RTSP: parsed per camera, bad schemes dropped, never in the public shape", () => {
+  const cfg = c.parseConfig({ ...ENV, CAMERA_RTSP: `${ENV.CAMERA_ALLOWLIST.split("=")[0]}=rtsp://u:p%40ss@10.0.0.2:554/x_sub,Nope=rtsp://a/b,${ENV.CAMERA_ALLOWLIST.split("=")[0]}2=http://evil/x` });
+  const first = cfg.cameras[0];
+  assert.equal(first.rtsp, "rtsp://u:p%40ss@10.0.0.2:554/x_sub");
+  assert.equal(cfg.cameras.filter((x) => x.rtsp).length, 1);
+  const bad = c.parseConfig({ ...ENV, CAMERA_RTSP: `${first.name}=http://x/y,${first.name}=file:///etc/passwd` });
+  assert.equal(bad.cameras[0].rtsp, undefined);
+});
+
+test("readRtspFrames: tcp, low-delay, no pacing, frames delivered, abort kills", async () => {
+  const { EventEmitter } = require("node:events");
+  let killed = false, args;
+  const spawnImpl = (_b, a) => {
+    args = a;
+    const p = new EventEmitter();
+    p.stdout = new EventEmitter();
+    p.kill = () => { killed = true; setImmediate(() => p.emit("close")); };
+    setImmediate(() => {
+      const j = jpeg(200, 1);
+      p.stdout.emit("data", Buffer.concat([Buffer.from(`--khouchcam\r\nContent-type: image/jpeg\r\nContent-length: ${j.length}\r\n\r\n`), j, Buffer.from("\r\n")]));
+    });
+    return p;
+  };
+  const got = [];
+  const ctl = new AbortController();
+  const done = c.readRtspFrames("rtsp://u:p@h/x", (j) => got.push(j.length), { signal: ctl.signal, spawnImpl, fps: 8, width: 320 });
+  await new Promise((r) => setTimeout(r, 30));
+  const a = args.join(" ");
+  assert.equal(got.length, 1);
+  assert.ok(a.includes("-rtsp_transport tcp") && a.includes("nobuffer") && a.includes("low_delay") && a.includes("fps=8") && !args.includes("-re"));
+  ctl.abort();
+  await done;
+  assert.ok(killed);
+});
+
+test("frame hub: rtsp first (no HA stream lookup), falls back to HLS, log never carries the url", async () => {
+  const cam = { id: "yard", entity: "camera.cam_b", rtsp: "rtsp://user:SECRET@10.0.0.2/x" };
+  let urls = 0, rtspOk = true; const logs = [];
+  const ha = { async streamUrl() { urls++; return "http://ha/api/hls/x/master_playlist.m3u8"; }, async mjpeg() { throw new Error("no"); }, async snapshot() { return jpeg(400, 9); } };
+  const feed = (n) => async (_u, onFrame, { signal }) => { let i = 0; while (!signal.aborted) { onFrame(jpeg(n, ++i % 250)); await new Promise((r) => setTimeout(r, 10)); } };
+  const readRtsp = async (u, onFrame, o) => { if (!rtspOk) throw new Error(`boom ${u}`); return feed(300)(u, onFrame, o); };
+  const hub = c.createFrameHub({ ha, watched: () => true, readRtsp, readStream: feed(500), scale: async (b) => b, lingerMs: 200, log: (m) => logs.push(m) });
+  const f = await hub.next(cam, 0);
+  assert.equal(hub.mode(cam.id), "rtsp");
+  assert.ok(f && f.jpg.length === 304 && urls === 0, "rtsp frames, HA never asked for a stream");
+  hub.stopAll();
+  rtspOk = false;
+  const hub2 = c.createFrameHub({ ha, watched: () => true, readRtsp, readStream: feed(500), scale: async (b) => b, lingerMs: 200, log: (m) => logs.push(m) });
+  const g = await hub2.next(cam, 0);
+  assert.equal(hub2.mode(cam.id), "hls");
+  assert.ok(g && urls >= 1);
+  hub2.stopAll();
+  assert.ok(!logs.join("\n").includes("SECRET") && !logs.join("\n").includes("boom"), "credentials never reach the log");
+});
