@@ -247,6 +247,9 @@ const el = {
   searchAllResults: document.getElementById("search-all-results"),
   searchAllTitle: document.getElementById("search-all-title"),
   searchAllBack: document.getElementById("search-all-back"),
+  searchTools: document.getElementById("search-tools"),
+  searchAi: document.getElementById("search-ai"),
+  searchAsk: document.getElementById("search-ask"),
   player: document.getElementById("player"),
   video: document.getElementById("video"),
   spinner: document.getElementById("player-spinner"),
@@ -1091,7 +1094,7 @@ function setMode(mode, opts = {}) {
   if (!opts.keepQuery) { state.query = ""; el.search.value = ""; if (typeof syncSearchClearVisibility === "function") syncSearchClearVisibility(); }
   for (const b of el.modeButtons) b.classList.toggle("active", b.dataset.mode === mode);
   if (el.hindiTab) el.hindiTab.classList.remove("active"); // leaving the collection view
-  el.search.placeholder = mode === "live" ? "Search channels…" : mode === "movie" ? "Search movies…" : "Search series…";
+  el.search.placeholder = "Search or ask…";
   if (!ms().activeCatId) ms().activeCatId = PSEUDO.RECENTS;
   if (!opts.skipSelect) {
     // Default landing for a mode is the home view (rails). The grid view
@@ -1170,6 +1173,10 @@ function showSearchAll() {
   el.home.hidden = true;
   el.gridView.hidden = true;
   el.searchAllView.hidden = false;
+  // Only a search shows these (public/discover.js); a collection or a person page does not.
+  el.searchTools.hidden = el.searchAi.hidden = true;
+  el.searchAllResults.hidden = false;
+  el.searchAllView.classList.remove("is-search");
   if (el.collectionView) el.collectionView.hidden = true;
   stopAllPreviews();
   if (_heroTimer) { clearInterval(_heroTimer); _heroTimer = null; }
@@ -2213,22 +2220,6 @@ function renderBrowseChipStrip(mode) {
       else renderRails();
     };
     bar.appendChild(b);
-  }
-  if (mode === "movie" && state.view !== "collection") {
-    const night = document.createElement("button");
-    night.type = "button";
-    night.className = "guide-quick-chip movie-night-btn";
-    night.textContent = "Movie night";
-    night.onclick = () => openMovieNight();
-    bar.appendChild(night);
-  }
-  if ((mode === "movie" || mode === "series") && state.view !== "collection") {
-    const ps = document.createElement("button");
-    ps.type = "button";
-    ps.className = "guide-quick-chip play-something-btn";
-    ps.textContent = "Play something";
-    ps.onclick = () => openPlaySomething(mode, false);
-    bar.appendChild(ps);
   }
   return bar;
 }
@@ -3549,8 +3540,13 @@ function syncSortUI() {
   }
 }
 
+// The instant results (no model call). Resolves to how much was found, so a
+// submitted search knows whether to ask for AI picks (public/discover.js).
+let unifiedSeq = 0;
 async function renderUnifiedSearch(q) {
-  if (!q) return;
+  if (!q) return null;
+  const seq = ++unifiedSeq;
+  searchPanels();
   el.searchAllTitle.textContent = `Results for "${q}"`;
   el.searchAllResults.innerHTML = `<div class="empty">Searching…</div>`;
   let data;
@@ -3558,9 +3554,10 @@ async function renderUnifiedSearch(q) {
     const r = await fetch(`/api/search/all?q=${encodeURIComponent(q)}&limit=20`);
     data = await r.json();
   } catch {
-    el.searchAllResults.innerHTML = `<div class="empty">Search failed — check connection.</div>`;
-    return;
+    if (seq === unifiedSeq) el.searchAllResults.innerHTML = `<div class="empty">Search failed — check connection.</div>`;
+    return null;
   }
+  if (seq !== unifiedSeq) return null;
   el.searchAllResults.innerHTML = "";
   const diskResults = Array.isArray(data.disk) ? data.disk : [];
   const people = Array.isArray(data.people) ? data.people : [];
@@ -3580,7 +3577,7 @@ async function renderUnifiedSearch(q) {
   if (!total) {
     el.searchAllResults.innerHTML = `<div class="empty">No results for "${escapeHtml(q)}"</div>`;
     appendElsewhere();
-    return;
+    return { hits: 0, people: 0 };
   }
   // When the query matched a TMDB genre name (or alias like
   // "sci-fi"), the server includes a `genre` field in the response.
@@ -3652,6 +3649,7 @@ async function renderUnifiedSearch(q) {
   if (!data.peopleFirst) addPeople();
   addSection("Live", data.live, "live");
   appendElsewhere();
+  return { hits: total - people.length, people: people.length };
 }
 
 function renderGrid() {
@@ -6685,8 +6683,8 @@ function renderTmdbExtras(mode, item, d) {
         el.search.value = k;
         syncSearchClearVisibility();
         state.query = k;
-        renderUnifiedSearch(k);
         showSearchAll();
+        renderUnifiedSearch(k);
       };
       keywords.appendChild(chip);
     }
@@ -8132,13 +8130,8 @@ if (el.searchClear) {
     el.search.value = "";
     state.query = "";
     syncSearchClearVisibility();
-    // Restore the original view — same branch the input handler runs
-    // when it sees an empty query.
-    if (state.mode === "live" && state.view === "home") {
-      renderGuideTabBody();
-    } else {
-      showHome();
-    }
+    searchClearThread();
+    showSearchHome();
     updateUrl({ push: false });
     el.search.focus();
   });
@@ -8149,7 +8142,17 @@ if (el.searchClear) {
 // the CSS can key off instead.
 el.search.addEventListener("focus", () => {
   el.search.closest(".search-wrap")?.classList.add("focused");
+  if (!el.search.value.trim() && state.view !== "search-all") showSearchHome();
 });
+// Enter asks only when the words read like a request or little was found (the
+// server decides); the Ask button always asks.
+el.search.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing) return;
+  e.preventDefault();
+  searchSubmit(false);
+});
+el.searchAsk.addEventListener("mousedown", (e) => e.preventDefault()); // the field keeps focus
+el.searchAsk.onclick = () => searchSubmit(true);
 el.search.addEventListener("blur", () => {
   el.search.closest(".search-wrap")?.classList.remove("focused");
 });
@@ -8171,7 +8174,7 @@ el.search.addEventListener("input", () => {
       showSearchAll();
       renderUnifiedSearch(state.query);
     } else {
-      showHome();
+      showSearchHome();
     }
     updateUrl({ push: false });
   }, 250);

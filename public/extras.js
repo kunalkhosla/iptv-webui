@@ -1,5 +1,4 @@
-// Match alerts, movie night, live channel links (docs/MATCH_ALERTS.md,
-// docs/MOVIE_NIGHT.md). Loaded after app.js and uses its globals.
+// Match alerts and live channel links (docs/MATCH_ALERTS.md). Loaded after app.js and uses its globals.
 "use strict";
 
 // ── Shared dialog ───────────────────────────────────────────────────────────
@@ -200,79 +199,6 @@ async function openMatchAlerts() {
     body.append(xEl("h3", "x-label", "Following"), following, form, xEl("h3", "x-label", "Suggestions"), sugg);
   };
   paint();
-}
-
-// ── Movie night ─────────────────────────────────────────────────────────────
-const _night = { profiles: new Set(), runtime: null, language: null, shown: [], opts: null };
-async function openMovieNight() {
-  const body = xDialog("Movie night", "x-night");
-  body.appendChild(xEl("div", "x-note", "Loading…"));
-  try { _night.opts = await xApi("GET", "/api/movie-night/options"); }
-  catch { body.innerHTML = ""; body.appendChild(xEl("div", "x-note", "Couldn't load movie night.")); return; }
-  _night.profiles = new Set(_night.opts.active ? [_night.opts.active] : []);
-  _night.shown = [];
-  body.innerHTML = "";
-  const controls = xEl("div");
-  const results = xEl("div", "night-picks");
-  const go = xEl("button", "x-primary", "Pick three");
-  go.type = "button";
-  const clearPicks = () => { _night.shown = []; results.innerHTML = ""; go.textContent = "Pick three"; };
-  const paint = () => {
-    controls.innerHTML = "";
-    const row = (label, chips) => {
-      const wrap = xEl("div", "x-chips");
-      wrap.append(...chips);
-      controls.append(xEl("h3", "x-label", label), wrap);
-    };
-    row("Who's watching", _night.opts.profiles.map((p) => xChip(p.nick, _night.profiles.has(p.id), () => {
-      if (_night.profiles.has(p.id)) _night.profiles.delete(p.id); else _night.profiles.add(p.id);
-      clearPicks(); paint();
-    })));
-    row("Length", [null, ..._night.opts.runtimes].map((m) => xChip(m ? `Under ${m} min` : "Any", _night.runtime === m, () => {
-      _night.runtime = m; clearPicks(); paint();
-    })));
-    row("Language", [{ code: null, label: "Any" }, ..._night.opts.languages].map((l) => xChip(l.label, _night.language === l.code, () => {
-      _night.language = l.code; clearPicks(); paint();
-    })));
-    go.disabled = !_night.profiles.size;
-  };
-  go.onclick = async () => {
-    go.disabled = true;
-    try {
-      const d = await xApi("POST", "/api/movie-night", {
-        profile_ids: [..._night.profiles], max_runtime: _night.runtime, language: _night.language, exclude: _night.shown,
-      });
-      if (d.wrapped) _night.shown = [];
-      _night.shown.push(...d.picks.map((p) => p.id));
-      results.innerHTML = "";
-      if (!d.picks.length) results.appendChild(xEl("div", "x-note", "Nothing fits. Try a longer runtime or any language."));
-      for (const p of d.picks) results.appendChild(nightTile(p));
-      go.textContent = d.picks.length ? "Three others" : "Pick three";
-    } catch { toast("Couldn't pick films just now.", 4000); }
-    go.disabled = !_night.profiles.size;
-  };
-  paint();
-  body.append(controls, go, results);
-}
-function nightTile(p) {
-  const t = xEl("button", "night-tile");
-  t.type = "button";
-  const art = xEl("div", "night-art");
-  art.appendChild(titleCardEl(p.name));
-  if (p.poster) {
-    const img = new Image();
-    img.referrerPolicy = "no-referrer";
-    img.onload = () => { art.style.backgroundImage = `url("${p.poster}")`; art.innerHTML = ""; };
-    img.src = p.poster;
-  }
-  const meta = [p.year, p.runtime ? `${p.runtime} min` : null, p.us_cert, p.rating ? `★ ${p.rating}` : null].filter(Boolean).join(" · ");
-  t.append(art, xEl("div", "night-name", p.name), xEl("div", "night-meta", meta));
-  t.onclick = () => {
-    xClose();
-    if (state.mode !== "movie") setMode("movie");
-    openMovie(p, "movie");
-  };
-  return t;
 }
 
 document.getElementById("guide-matches-btn")?.addEventListener("click", () => openMatchAlerts());

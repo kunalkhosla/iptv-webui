@@ -616,7 +616,7 @@ const listsLib = require("./lib/lists");
 const matchLib = require("./lib/match-alerts");
 const historyLib = require("./lib/history");
 const { GENRE_ALIASES, KNOWN_GENRES, parseQuery } = require("./lib/query-facets");
-const movieNightLib = require("./lib/movie-night");
+const watchingWith = require("./lib/watching-with");
 const top10Lib = require("./lib/top10");
 const newEpisodesLib = require("./lib/new-episodes");
 const infoStore = createInfoStore({ dir: path.join(DATA_DIR, "info-cache") });
@@ -10006,85 +10006,6 @@ app.post("/api/history/watched", express.json(), async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// "Play something": one good title for this profile that it has not seen, as a
-// suggestion to confirm (the client never starts a stream from it). Order: For You
-// picks, then what the profile's finished titles lead to, then the best rated.
-// ?mode=movie|series  ?short=1 (movies under 100 min)  ?exclude=id,id (already offered)
-app.get("/api/play-something", (req, res) => {
-  res.set("Cache-Control", "no-store");
-  const mode = req.query.mode === "series" ? "series" : "movie";
-  const short = req.query.short === "1" && mode === "movie";
-  const exclude = new Set(String(req.query.exclude || "").split(",").filter((x) => /^\d{1,17}$/.test(x)).slice(0, 60));
-  const ix = indexes[mode];
-  if (!ix?.ready) return res.json({ item: null, reason: "not_ready" });
-  const st = getProfileState(req.profileId);
-  const actx = currentAccount();
-  const profile = findProfile(req.profileId);
-  const kidBlocked = makeKidsBlocker(profile);
-  const gate = vodGateFor(st, mode);
-  const hiddenTitle = historyLib.hiddenFilter(st.hidden, (m, id) => ix.byId.get(id)?.tmdb_id || null);
-  const seen = startedIdsFor(st, mode);
-  for (const w of st.watched || []) if (String(w).startsWith(mode + ":")) seen.add(String(w).slice(mode.length + 1));
-  for (const e of st.playLog || []) if (e.k.startsWith("movie:") && mode === "movie") seen.add(e.k.slice(6));
-  if (mode === "series") {
-    const epToSid = historyLib.episodeToSeries(st);
-    for (const e of st.playLog || []) if (e.k.startsWith("series:")) { const sid = e.sid ?? epToSid.get(e.k.slice(7)); if (sid != null) seen.add(String(sid)); }
-    for (const sid of Object.keys(st.seriesDone || {})) seen.add(sid);
-  }
-  for (const id of st.feedback?.down?.[mode] || []) seen.add(String(id));
-  const nowMs = Date.now();
-  for (const [id, exp] of Object.entries(st.seenSnooze?.[mode] || {})) if (exp > nowMs) seen.add(String(id));
-  const hider = makeVariantHider(ix, (x) => gate.passes(x) && !kidBlocked({ us_cert: vodCert(actx, mode, x) }), gate.isoSet);
-  const used = new Set();
-  const offer = (raw, reason) => {
-    const s = raw ? hider.resolve(raw) : null;
-    if (!s || used.has(s.id)) return null;
-    const ids = [String(s.id), String(raw.id), String(s.canonicalId || "")];
-    if (ids.some((x) => exclude.has(x) || seen.has(x)) || hiddenTitle(mode, s.id) || hiddenTitle(mode, raw.id)) return null;
-    if (!gate.passes(s) || gate.isLowQuality(s) || kidBlocked({ us_cert: vodCert(actx, mode, s) })) return null;
-    const t = vodMeta(actx, mode, s);
-    if (short && !(t?.runtime > 0 && t.runtime <= 100)) return null;
-    used.add(s.id);
-    return { raw, s, t, reason };
-  };
-  const tiers = [];
-  const picks = tasteProfiles[req.profileId]?.picks?.[mode];
-  if (Array.isArray(picks)) tiers.push(picks.map((id) => offer(ix.byId.get(id) ?? ix.byId.get(parseInt(id, 10)), "Picked for you")));
-  for (const seed of historyLib.recentCompleted(st, mode, 3)) {
-    const seedT = tmdbCache[`${mode}:${seed}`];
-    const name = seedT?.tmdb_title || ix.byId.get(seed)?.name;
-    const recIds = [...new Set([...(seedT?.recommendations || []), ...(seedT?.similar || [])])];
-    const row = [];
-    for (const tid of recIds) for (const m of ix.byTmdb?.get(tid) || []) row.push(offer(m, name ? `Because you watched ${name}` : "Like what you watched"));
-    tiers.push(row);
-  }
-  const good = [];
-  for (const s of ix.byId.values()) {
-    const t = vodMeta(actx, mode, s);
-    if (t && t.source !== "no-match" && t.rating >= 7 && t.vote_count >= 400) good.push({ s, score: t.rating * Math.log10(t.vote_count) });
-  }
-  good.sort((a, b) => b.score - a.score);
-  const top = [];
-  for (const g of good) { if (top.length >= 40) break; const o = offer(g.s, "Highly rated"); if (o) top.push(o); }
-  tiers.push(top);
-  // Spread over the best few of each tier, favouring the earlier tiers.
-  const pool = [];
-  for (const tier of tiers) pool.push(...tier.filter(Boolean).slice(0, pool.length ? 4 : 8));
-  const pick = pool.length ? pool[Math.floor(Math.random() * Math.min(pool.length, 8))] : null;
-  if (!pick) return res.json({ item: null, reason: "none" });
-  const { s, t } = pick;
-  res.json({
-    item: {
-      ...vodTile(actx, mode, s),
-      plot: t?.plot || s.plot || null,
-      runtime: t?.runtime || null,
-      rating: t?.rating || null,
-      backdrop: t?.backdrop_path ? `${TMDB_IMG_BASE}/w780${t.backdrop_path}` : null,
-    },
-    reason: pick.reason,
-  });
-});
-
 // Saves playback position for a movie or series episode so playback can
 // resume on the same or a different device. Live is excluded — its
 // position has no meaning in a sliding-window stream. Position near the
@@ -10493,79 +10414,6 @@ function searchEpgLive(normQ, qTokens, limit) {
   return out;
 }
 
-// ── NL search translation cache ─────────────────────────────────────
-// /api/search/all falls back to a Claude translation when a query
-// looks conversational and substring/facet matching came up dry (see
-// the endpoint below). Queries repeat heavily across a household, so
-// translations are cached: in-memory Map (insertion-ordered → cheap
-// LRU trim) persisted to disk so a container recreate doesn't re-buy
-// them. In-flight dedupe stops a keystroke burst from firing the same
-// translation twice, and the concurrency cap stops a burst of
-// DIFFERENT queries from stacking API calls — beyond the cap the
-// endpoint just returns the substring results (NL is best-effort).
-const nlQueryCacheFile = path.join(DATA_DIR, "nl-query-cache.json");
-const NL_CACHE_MAX = 2000;
-const nlQueryCache = (() => {
-  try {
-    const d = JSON.parse(fs.readFileSync(nlQueryCacheFile, "utf8"));
-    return new Map(Object.entries(d || {}));
-  } catch { return new Map(); }
-})();
-let nlCacheSaveTimer = null;
-let nlCacheSaving = false;
-function scheduleNlCacheSave() {
-  if (nlCacheSaveTimer) return;
-  nlCacheSaveTimer = setTimeout(async () => {
-    nlCacheSaveTimer = null;
-    // Serialize: two concurrent writers on the same .tmp path can
-    // interleave and rename a corrupted file into place.
-    if (nlCacheSaving) return void scheduleNlCacheSave();
-    nlCacheSaving = true;
-    try {
-      await fs.promises.writeFile(nlQueryCacheFile + ".tmp", JSON.stringify(Object.fromEntries(nlQueryCache)));
-      await fs.promises.rename(nlQueryCacheFile + ".tmp", nlQueryCacheFile);
-    } catch (e) {
-      console.warn(`[ai] save nl-query-cache failed: ${e.message}`);
-    } finally {
-      nlCacheSaving = false;
-    }
-  }, 2000);
-}
-const nlInFlight = new Map(); // q -> Promise<facets|null>
-async function translateNlQueryCached(q) {
-  if (nlQueryCache.has(q)) {
-    const hit = nlQueryCache.get(q);
-    // Refresh LRU position so hot queries survive the trim.
-    nlQueryCache.delete(q);
-    nlQueryCache.set(q, hit);
-    return hit.facets;
-  }
-  if (nlInFlight.has(q)) return nlInFlight.get(q);
-  if (nlInFlight.size >= 4) return null; // shed load, keep search snappy
-  // translateSearchQuery is documented never to reject, but the
-  // in-flight slot MUST be released even if that ever changes — four
-  // stuck entries would disable NL search until restart (the cap
-  // above). Hence catch + finally, not cleanup inside then().
-  const p = ai.translateSearchQuery(q)
-    .catch(() => null)
-    .then((facets) => {
-      // Only successful translations are cached. A null is ambiguous —
-      // it could be a transport failure that would succeed on retry —
-      // so nulls stay uncached and simply retry on a later search.
-      if (facets) {
-        nlQueryCache.set(q, { facets, t: Date.now() });
-        while (nlQueryCache.size > NL_CACHE_MAX) {
-          nlQueryCache.delete(nlQueryCache.keys().next().value);
-        }
-        scheduleNlCacheSave();
-      }
-      return facets;
-    })
-    .finally(() => nlInFlight.delete(q));
-  nlInFlight.set(q, p);
-  return p;
-}
-
 // ── Person search (docs/PERSON_SEARCH.md) ───────────────────────────
 // A per-account index of everyone in the cached TMDB credits (top-billed
 // cast + directors of every matched title), so "sandra bull" / "bullock" /
@@ -10704,13 +10552,10 @@ app.get("/api/search/all", async (req, res, next) => {
   // pass would return zero.
   const couldBeName = !hasFacets && /\s/.test(q);
 
-  // Facets arrive as parameters (not closure state) so the NL
-  // fallback below can re-run the exact same matcher with a
-  // Claude-translated facet set. nameQ is what the substring passes
-  // (1 and 3) match on: the raw query for the deterministic run —
-  // live mode has no facet filter, so stripping facet tokens there
-  // breaks "comedy central" — and the translated name for the NL
-  // rerun, so a translation like name:"batman" can change the outcome.
+  // nameQ is what the substring passes (1 and 3) match on: the raw query,
+  // since live mode has no facet filter and stripping facet tokens there
+  // breaks "comedy central". No model call here: this runs per keystroke
+  // (docs/DISCOVER.md).
   const searchMode = (mode, parsed, hasFacets, couldBeName, nameQ, foldSet) => {
     const ix = indexes[mode];
     if (!ix.ready || ix.byId.size === 0) return [];
@@ -11066,66 +10911,8 @@ app.get("/api/search/all", async (req, res, next) => {
     }
     return out;
   };
-  const countHits = (r) => r.disk.length + r.movie.length + r.series.length + r.live.length;
 
-  let results = runAll(parsed, hasFacets, couldBeName, q);
-  let effectiveParsed = parsed;
-  let effectiveHasFacets = hasFacets;
-
-  // NL fallback — when the deterministic passes came up (nearly) dry
-  // on a query that reads like a sentence ("something funny for the
-  // kids") or carries an abbreviation the matcher can't know ("srk
-  // 90s"), ask Claude to translate it into the same facet shape and
-  // re-run the matcher. Gated hard so the common case never pays for
-  // it: needs an API key, 2–12 tokens (≤200 chars — nobody types a
-  // paragraph into a TV search box, and the bound keeps arbitrary
-  // client input from amplifying into API spend / cache bloat), and
-  // <3 total hits. Translations are cached (translateNlQueryCached)
-  // and best-effort — any failure just returns the substring results
-  // already computed.
-  const nlTokens = q.split(/\s+/).length;
-  if (ai.aiEnabled() && countHits(results) < 3 && nlTokens >= 2 && nlTokens <= 12 && q.length <= 200) {
-    try {
-      const facets = await translateNlQueryCached(q);
-      if (facets) {
-        const nlParsed = {
-          year: facets.year || null,
-          decadeStart: facets.decadeStart || null,
-          genre: facets.genre || null,
-          lang: facets.lang || null,
-          name: facets.name || "",
-        };
-        const nlHasFacets = !!(nlParsed.year || nlParsed.decadeStart || nlParsed.genre || nlParsed.lang);
-        // Unlike the deterministic couldBeName, no whitespace required:
-        // a single-token translated name ("batman") should still go
-        // through the faceted title/cast matcher.
-        const nlCouldBeName = !nlHasFacets && !!nlParsed.name;
-        // Only re-run when the translation actually adds information
-        // beyond what the deterministic parse already tried.
-        if (nlHasFacets || (nlParsed.name && nlParsed.name !== q)) {
-          const rerun = runAll(nlParsed, nlHasFacets, nlCouldBeName, nlParsed.name || q);
-          if (facets.kidsSafe) {
-            // "…for the kids" narrows VOD to family certs even on an
-            // adult profile. Live carries no certs, so it's left as-is
-            // (kid profiles are already gated upstream).
-            const kidPass = (t) => effCert(t) && FAMILY_CERTS.has(effCert(t));
-            rerun.movie = rerun.movie.filter(kidPass);
-            rerun.series = rerun.series.filter(kidPass);
-          }
-          if (countHits(rerun) > countHits(results)) {
-            // The rerun matched people on the translated name; keep the
-            // typed query's People row when that finds none.
-            if (!rerun.people.length) Object.assign(rerun, { people: results.people, peopleFirst: false });
-            results = rerun;
-            effectiveParsed = nlParsed;
-            effectiveHasFacets = nlHasFacets;
-          }
-        }
-      }
-    } catch (e) {
-      console.warn(`[ai] nl search fallback failed: ${e.message}`);
-    }
-  }
+  const results = runAll(parsed, hasFacets, couldBeName, q);
 
   res.json({
     q,
@@ -11135,17 +10922,16 @@ app.get("/api/search/all", async (req, res, next) => {
     // Clients render a "Genre: Thriller" header above the results
     // when this is set — gives the user a visual cue that the
     // results were broadened beyond plain title matching.
-    genre: matchedGenre || effectiveParsed.genre || null,
+    genre: matchedGenre || parsed.genre || null,
     // Echo back the parsed facets so the UI can render a chip strip
     // showing "Thriller · Hindi · 2024 · ajay devgan" and the user
-    // immediately sees how their multi-token query was understood —
-    // whether it was parsed deterministically or via the NL fallback.
-    parsed: effectiveHasFacets ? {
-      year: effectiveParsed.year,
-      decadeStart: effectiveParsed.decadeStart,
-      genre: effectiveParsed.genre,
-      lang: effectiveParsed.lang,
-      name: effectiveParsed.name || null,
+    // immediately sees how their multi-token query was understood.
+    parsed: hasFacets ? {
+      year: parsed.year,
+      decadeStart: parsed.decadeStart,
+      genre: parsed.genre,
+      lang: parsed.lang,
+      name: parsed.name || null,
     } : null,
   });
   } catch (e) { next(e); } // async handler — rejections don't reach Express 4's error middleware on their own
@@ -12744,30 +12530,29 @@ app.delete("/api/queue", (req, res) => {
   res.json({ ok: true });
 });
 
-// ── Movie night picker (docs/MOVIE_NIGHT.md) ────────────────────────────────
-// Three films for whoever is watching. Strictest kid certs of everyone picked
-// AND of the profile asking; nothing any of them has seen. No AI call: it reads
-// the stored For You picks and the same history signals.
-const MOVIE_NIGHT_LANGS = { en: "English", hi: "Hindi", pa: "Punjabi", ta: "Tamil", te: "Telugu", ml: "Malayalam" };
-const MOVIE_NIGHT_RUNTIMES = [90, 120, 150];
+// ── Watching with (docs/DISCOVER.md) ────────────────────────────────────────
+// The people choices of Search, and each chosen profile's taste.
+const WATCH_LANGS = { en: "English", hi: "Hindi", pa: "Punjabi", ta: "Tamil", te: "Telugu", ml: "Malayalam" };
+const WATCH_RUNTIMES = [90, 120, 150];
 const householdProfiles = (req) => profiles.profiles.filter((p) => p.ownerUserId === req.user?.id);
-app.get("/api/movie-night/options", (req, res) => {
-  res.set("Cache-Control", "no-store");
+function watchOptions(req) {
   const own = householdProfiles(req);
   const keys = new Set();
   for (const p of own) {
     const f = getProfileState(p.id).filter;
     for (const k of [...(f?.groups?.movie || []), ...(f?.groups?.live || [])]) if (LANG_TAG_TO_ISO[k]) keys.add(LANG_TAG_TO_ISO[k]);
   }
-  const codes = Object.keys(MOVIE_NIGHT_LANGS).filter((c) => keys.has(c));
-  res.json({
+  const codes = Object.keys(WATCH_LANGS).filter((c) => keys.has(c));
+  return {
     profiles: own.map((p) => ({ id: p.id, nick: p.nick, avatar: normalizeAvatar(p.avatar), kid: !!p.kidsBirthYear })),
     active: req.profileId || null,
-    languages: (codes.length ? codes : ["en", "hi", "pa"]).map((code) => ({ code, label: MOVIE_NIGHT_LANGS[code] })),
-    runtimes: MOVIE_NIGHT_RUNTIMES,
-  });
-});
-function movieNightViewer(ix, actx, p) {
+    languages: (codes.length ? codes : ["en", "hi", "pa"]).map((code) => ({ code, label: WATCH_LANGS[code] })),
+    runtimes: WATCH_RUNTIMES,
+  };
+}
+function watchViewer(p) {
+  const ix = indexes.movie;
+  const actx = currentAccount();
   const st = getProfileState(p.id);
   const likes = [], seen = new Set();
   const add = (raw, weight, watched) => {
@@ -12784,67 +12569,8 @@ function movieNightViewer(ix, actx, p) {
   for (const id of st.recents?.movie || []) add(id, 1, true);
   for (const k of Object.keys(st.progress || {})) if (k.startsWith("movie:")) add(k.slice(6), 1, true);
   for (const w of st.watched || []) if (String(w).startsWith("movie:")) add(String(w).slice(6), 1, true);
-  return { taste: movieNightLib.tasteOf(likes), picks: new Set((tasteProfiles[p.id]?.picks?.movie || []).map(String)), seen };
+  return { taste: watchingWith.tasteOf(likes), picks: new Set((tasteProfiles[p.id]?.picks?.movie || []).map(String)), seen };
 }
-app.post("/api/movie-night", express.json({ limit: "32kb" }), (req, res) => {
-  res.set("Cache-Control", "no-store");
-  const b = req.body || {};
-  const own = householdProfiles(req);
-  const wanted = new Set(Array.isArray(b.profile_ids) ? b.profile_ids.map(String) : []);
-  const chosen = own.filter((p) => wanted.has(p.id));
-  if (!chosen.length) return res.status(400).json({ error: "pick who is watching" });
-  const ix = indexes.movie;
-  if (!ix?.ready) return res.status(503).json({ error: "index not ready" });
-  const actx = currentAccount();
-  const maxRuntime = Number(b.max_runtime) > 0 ? Number(b.max_runtime) : null;
-  const language = MOVIE_NIGHT_LANGS[b.language] ? b.language : null;
-  const gated = [...new Set([...chosen, findProfile(req.profileId)].filter(Boolean))];
-  const blockers = gated.map((p) => makeKidsBlocker(p));
-  const viewers = chosen.map((p) => movieNightViewer(ix, actx, p));
-  const seen = new Set(viewers.flatMap((v) => [...v.seen]));
-  const gates = chosen.map((p) => vodGateFor(getProfileState(p.id), "movie"));
-  const kidGates = gated.filter((p) => p.kidsBirthYear).map((p) => vodGateFor(getProfileState(p.id), "movie"));
-  const strict = [], loose = [];
-  const seenTmdb = new Set();
-  for (const s of ix.byId.values()) {
-    if (s.isAlt) continue;
-    const t = vodMeta(actx, "movie", s);
-    if (!t || t.source === "no-match" || !t.tmdb_id || seenTmdb.has(t.tmdb_id)) continue;
-    if (seen.has(`id:${s.id}`) || seen.has(`tmdb:${t.tmdb_id}`)) continue;
-    if (blockers.some((blocked) => blocked({ us_cert: vodCert(actx, "movie", s) }))) continue;
-    if (maxRuntime && !(t.runtime > 0 && t.runtime <= maxRuntime)) continue;
-    if (t.runtime > 0 && t.runtime < 60) continue;
-    if (language && t.original_language !== language) continue;
-    if (gates[0].isLowQuality(s)) continue;
-    const passing = gates.filter((g) => g.passes(s)).length;
-    if (!passing && !language) continue;
-    // A kid in the room keeps to the categories and languages they browse.
-    if (kidGates.some((g) => !g.passes(s))) continue;
-    seenTmdb.add(t.tmdb_id);
-    const c = { id: s.id, genres: t.genres || [], lang: t.original_language || null, rating: t.rating, votes: t.vote_count, s, t };
-    loose.push(c);
-    if (language || passing === gates.length) strict.push(c);
-  }
-  // Everyone's language picks when that leaves enough, else anyone's.
-  let candidates = strict.length >= 12 ? strict : loose;
-  // A quality floor while there is room for one.
-  const good = candidates.filter((c) => (c.rating || 0) >= 6 && (c.votes || 0) >= 50);
-  if (good.length >= 12) candidates = good;
-  const exclude = new Set((Array.isArray(b.exclude) ? b.exclude : []).slice(-600).map(String));
-  const { picks, wrapped } = movieNightLib.pickThree({ candidates, viewers, exclude });
-  res.json({
-    wrapped,
-    picks: picks.map((c) => ({
-      ...vodTile(actx, "movie", c.s),
-      runtime: c.t.runtime || null,
-      rating: c.t.rating || null,
-      genres: (c.t.genres || []).slice(0, 3),
-      plot: c.t.plot ? String(c.t.plot).slice(0, 300) : null,
-      backdrop: c.t.backdrop_path ? `${TMDB_IMG_BASE}/w780${c.t.backdrop_path}` : null,
-    })),
-  });
-});
-
 // The xtream cache (series infos included) was dropped: re-read followed
 // series soon, so new-episode badges don't vanish until the next 6 h crawl.
 // Polls every 2 min (up to 2 h) until the owner's series index is ready again,
@@ -14675,18 +14401,6 @@ async function rebuildTasteProfiles({ reason = "cron" } = {}) {
 // day for the rail to appear).
 function scheduleTasteProfileNightly() {
   if (!ai.aiEnabled()) return;
-  // Warm the structured-output schema cache (~24h server-side): the
-  // first request with a given schema pays a compile cost that can
-  // blow the search path's 10s no-retry timeout, which is exactly how
-  // the household's first NL query of the day would die. One warm-up
-  // at boot + one after each nightly rebuild keeps real queries on
-  // the warm path. Logged with duration so prod telemetry shows both
-  // that the leg works and when actual recompiles happen.
-  const warmSchema = (label) => ai.warmSchemaCache()
-    .then((ms) => console.log(`[ai] schema warm-up ${ms !== null ? `ok in ${ms}ms` : "FAILED"} (${label})`))
-    .catch(() => null);
-  const warmable = ai.backendName() === "api";
-  if (warmable) setTimeout(() => warmSchema("boot"), 30 * 1000);
   const now = new Date();
   const target = new Date(now);
   target.setHours(4, 15, 0, 0);
@@ -14695,7 +14409,6 @@ function scheduleTasteProfileNightly() {
   console.log(`[ai] next taste rebuild in ${Math.round(ms / 60000)} min (model ${ai.AI_MODEL})`);
   const nightly = () => {
     rebuildTasteProfiles().catch(e => console.warn(`[ai] taste rebuild failed: ${e.message}`));
-    if (warmable) warmSchema("nightly"); // re-warm daily, see above
   };
   setTimeout(() => {
     nightly();
@@ -17577,13 +17290,15 @@ app.post("/api/refine/rebuild", async (req, res) => {
   }
 });
 
-// Ask Khouch, Swipe to teach, "Worth it?", Surprise trailer reel
+// AI picks in Search, Swipe to teach, "Worth it?", Surprise trailer reel
 // (docs/DISCOVER.md).
 require("./lib/discover-routes")(app, {
   express, ai, indexes, currentAccount, isOwnerAccount, tmdbCache, tmdbVersion: () => tmdbCacheVersion,
   getProfileState, findProfile, makeKidsBlocker, vodGateFor, vodCert, vodTile, makeVariantHider, startedIdsFor,
   effCert, cleanPanelTitle, suffixOf, LANG_TAG_TO_ISO, tasteProfiles, historyLib, trailerCache, trailerPrefetch,
   trailerAllowKey, scheduleUserStateSave, makeJsonSaver, DATA_DIR, TMDB_IMG_BASE,
+  householdProfiles, watchOptions, watchViewer,
+  pinLocked: (p) => isAdultProfile(p) && pinProfilesOf(p?.ownerUserId).length > 0,
 });
 
 // Rebuild the AI editorial rails on demand (same as the weekly cron).

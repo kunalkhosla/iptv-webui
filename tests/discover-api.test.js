@@ -1,4 +1,4 @@
-// Ask Khouch, Swipe to teach, "Worth it?" and the trailer reel against the
+// AI picks in Search, Swipe to teach, "Worth it?" and the trailer reel against the
 // real server, a fake panel and a fake model (docs/DISCOVER.md). No model, no
 // TMDB, no provider media.
 const test = require("node:test");
@@ -88,7 +88,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       IPTV_HOST: `http://127.0.0.1:${panel.address().port}`, IPTV_USER: "x", IPTV_PASS: "y", PROXY_SECRET: "s",
       MEDIA_SIDECAR: "0", SURROUND_CRAWL: "0", TMDB_API_KEY: "", EPG_SOURCES: "",
       CLAUDE_CODE_OAUTH_TOKEN: "fake-token-for-tests", AI_CLI_BIN: bin, ANTHROPIC_API_KEY: "",
-      AI_ASK_GAP_MS: "0", AI_VERDICT_GAP_MS: "0", AI_ASK_DAILY: "4", YTDLP_BIN: "/nonexistent",
+      AI_ASK_GAP_MS: "0", AI_VERDICT_GAP_MS: "0", AI_ASK_DAILY: "40", YTDLP_BIN: "/nonexistent",
     },
   });
   srv.stdout.on("data", (c) => { log += c; });
@@ -168,12 +168,54 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   // Another profile cannot read it.
   await select(me.id);
   assert.equal((await j(`/api/ask/${kidAsk.ask_id}`)).status, 404);
-  // Daily cap (4): the fifth question still answers, without the model.
-  await post("/api/ask", { turns: ["a drama"] });
-  const capped = (await post("/api/ask", { turns: ["a romance"] })).body;
-  assert.equal(capped.pending, false);
-  assert.equal(capped.source, "local");
-  assert.ok(capped.note);
+  // A submitted search (`auto`) reaches the model only for a request or a dry search.
+  const n = calls().length;
+  for (const body of [
+    { turns: ["Harbor Watch"], auto: true, hits: 1 },
+    { turns: ["tom hanks"], auto: true, hits: 0, people: 1 },
+    { turns: ["night ferry crossing"], auto: true, hits: 5 },
+  ]) {
+    const r = (await post("/api/ask", body)).body;
+    assert.equal(r.skipped, true, body.turns[0]);
+    assert.deepEqual(r.results, []);
+  }
+  assert.equal((await j("/api/search/all?q=" + encodeURIComponent("funny hindi movie tonight"))).status, 200);
+  assert.equal(calls().length, n, "typing and plain titles never call the model");
+  const asked = (await post("/api/ask", { turns: ["funny hindi movie"], auto: true, hits: 9 })).body;
+  assert.equal(asked.skipped, false);
+  await settle(`/api/ask/${asked.ask_id}`, (b) => b.pending === false);
+  // A new question starts over; a refinement keeps what came before.
+  assert.deepEqual((await post("/api/ask", { turns: ["a drama", "tom hanks"] })).body.turns, ["tom hanks"]);
+  assert.deepEqual((await post("/api/ask", { turns: ["a drama", "more recent"], auto: true, hits: 0 })).body.turns, ["a drama", "more recent"]);
+
+  // Watching with: the strictest certificate of everyone, nothing any of them saw.
+  const options = (await j("/api/ask")).body;
+  assert.deepEqual(options.profiles.map((p) => [p.nick, p.kid]), [["Me", false], ["Kid", true]]);
+  assert.ok(options.runtimes.includes(120) && options.languages.length);
+  assert.ok(options.examples.includes("Movie night with the kids"));
+  await select(kid.id);
+  await post("/api/history/watched", { mode: "movie", id: 104, watched: true });
+  await select(me.id);
+  const together = (await post("/api/ask", { turns: [], with: [me.id, kid.id] })).body;
+  assert.ok(together.results.length >= 1);
+  assert.ok(together.results.every((r) => r.mode === "movie" && [101, 106, 107].includes(r.id)), JSON.stringify(together.results.map((r) => r.id)));
+  assert.match(together.understood, /with Me \+ Kid/);
+  if (together.pending) {
+    const full = await settle(`/api/ask/${together.ask_id}`, (b) => b.pending === false);
+    assert.ok(full.results.every((r) => [101, 106, 107].includes(r.id)), "group gate on model output");
+  }
+  const group = calls().filter((c) => c.kind === "ask").pop().user;
+  assert.match(group, /viewer is a child/);
+  assert.match(group, /watching together/);
+  const spoken = (await post("/api/ask", { turns: ["movie night with the kids"] })).body;
+  assert.match(spoken.understood, /with Me \+ Kid/);
+  assert.ok(spoken.results.length && spoken.results.every((r) => [101, 106, 107].includes(r.id)));
+  const limited = (await post("/api/ask", { turns: [], with: [kid.id], max_runtime: 100, language: "hi" })).body;
+  assert.deepEqual(limited.results.map((r) => r.id), [101]);
+  const stranger = (await post("/api/ask", { turns: ["a drama"], with: ["nobody"] })).body;
+  assert.ok(!/with /.test(stranger.understood || ""), "only this account's profiles count");
+  assert.equal((await call("/api/movie-night/options")).status, 404);
+  assert.equal((await call("/api/play-something")).status, 404);
 
   // Teach.
   const teach = (await j("/api/teach")).body;
@@ -230,4 +272,18 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const clip = await call(reel.items[0].url);
   assert.equal(clip.status, 200);
   assert.equal((await call(`/api/trailer/${KEY(107)}.mp4?cached=1`)).status, 404, "never starts a download");
+
+  // PIN: a locked profile asks nothing; choosing it as a viewer only narrows.
+  await post("/api/teach/answer", { mode: "movie", id: 106, answer: "yes" });
+  const pin = await j(`/api/profiles/${me.id}/pin`, { method: "PUT", body: JSON.stringify({ password: "t", pin: "1357" }) });
+  assert.equal(pin.status, 200, JSON.stringify(pin.body));
+  await select(me.id); // no PIN given: not unlocked
+  const locked = await j("/api/ask", { method: "POST", headers: { accept: "application/json" }, body: JSON.stringify({ turns: ["a drama"] }) });
+  assert.equal(locked.status, 401);
+  assert.equal(locked.body.locked, true);
+  await select(kid.id);
+  const withLocked = (await post("/api/ask", { turns: [], with: [me.id] })).body;
+  assert.ok(withLocked.results.every((r) => kidSafe.has(r.id)), "the child's certificates still rule");
+  if (withLocked.pending) await settle(`/api/ask/${withLocked.ask_id}`, (b) => b.pending === false);
+  assert.ok(!/They have liked/.test(calls().filter((c) => c.kind === "ask").pop().user), "an adult's likes are not told to a child");
 });

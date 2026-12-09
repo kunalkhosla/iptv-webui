@@ -1,4 +1,4 @@
-// Pure logic of Ask Khouch, Swipe to teach, "Worth it?" and the reel (docs/DISCOVER.md).
+// Pure logic of the Search AI picks, Swipe to teach, "Worth it?" and the reel (docs/DISCOVER.md).
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const d = require("../lib/discover");
@@ -138,4 +138,36 @@ test("reel: no duplicates, no more than asked, neighbours differ", () => {
   assert.equal(out.length, 8);
   assert.equal(new Set(out.map((c) => c.key)).size, 8);
   for (let i = 1; i < out.length; i++) assert.notEqual(out[i].genres[0], out[i - 1].genres[0]);
+});
+
+test("a submitted search is a request only when it reads like one", () => {
+  for (const q of ["funny hindi movie", "something like Fauda", "movies like Sholay", "what should we watch?", "under 2 hours", "movie night with the kids", "korean drama"]) {
+    assert.ok(d.looksLikeRequest(q), q);
+  }
+  for (const q of ["tom hanks", "shah rukh khan", "the lord of the rings", "american horror story", "comedy central", "dune part two", "thriller"]) {
+    assert.ok(!d.looksLikeRequest(q), q);
+  }
+});
+
+test("every follow-up chip refines; a new title or request does not", () => {
+  for (const spec of [d.parseAsk(["a drama"]), d.parseAsk(["recent hindi light series"])]) {
+    for (const s of d.followUps(spec)) assert.ok(d.isRefinement(s), s);
+  }
+  for (const q of ["hindi", "from the 90s", "a bit lighter", "with the kids", "make it shorter", "not too grim"]) assert.ok(d.isRefinement(q), q);
+  for (const q of ["something like Fauda", "tom hanks", "her", "No Country for Old Men", "Only Murders in the Building", "Under the Skin", "After Life", "Before Sunrise", "Not Without My Daughter"]) {
+    assert.ok(!d.isRefinement(q), q);
+  }
+});
+
+test("who the words say is watching", () => {
+  const people = [{ id: "a", nick: "Me" }, { id: "k", nick: "Vir", kid: true }, { id: "n", nick: "Anya", kid: true }];
+  assert.deepEqual(d.watchersIn("movie night with the kids", people).ids, ["k", "n"]);
+  for (const q of ["a movie with Vir and Anya", "movie night with Vir, Anya", "a film for Vir & Anya"]) {
+    assert.deepEqual(d.watchersIn(q, people).ids, ["k", "n"], q);
+  }
+  assert.deepEqual(d.watchersIn("a movie for Vir", people), { ids: ["k"], rest: "a movie" });
+  assert.deepEqual(d.watchersIn("something for the family", people).ids, []);
+  assert.deepEqual(d.watchersIn("something fun with Vir", people), { ids: ["k"], rest: "something fun" });
+  assert.deepEqual(d.watchersIn("a film for everyone", people).ids, ["a", "k", "n"]);
+  assert.deepEqual(d.watchersIn("dances with wolves", people).ids, []);
 });

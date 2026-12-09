@@ -37,9 +37,6 @@ function run(logFile) {
     if (text.includes("FAKE_HANG")) return setInterval(() => {}, 1000);
     if (text.includes("FAKE_FLOOD")) return process.stdout.write("x".repeat(3_000_000));
     if (text.includes("FAKE_SLOW")) return setTimeout(() => result({ a: "slow" }), 400);
-    if (text.startsWith("Query:")) {
-      return result({ genre: null, lang: null, year: null, decadeStart: null, name: "fake film", kidsSafe: false });
-    }
     if (text.startsWith("Viewer says:")) {
       return result({ calls: [
         { tool: "search", input: { query: "fake film", kind: "movie" } },

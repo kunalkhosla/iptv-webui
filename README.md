@@ -66,20 +66,18 @@ the features marked "owner only", work only for the owner's panel account.
 | Feature | Notes |
 |---|---|
 | Home rails | Hero, Continue Watching (removable per title), Watch Later, collections, genre rails |
-| Watch history | Per-profile history page, mark watched / unwatched, Not interested, pause, Because you watched, Play something. [HISTORY](docs/HISTORY.md) |
+| Watch history | Per-profile history page, mark watched / unwatched, Not interested, pause, Because you watched. [HISTORY](docs/HISTORY.md) |
 | Top 10 in your house | The household's own viewing over 30 days; hidden under 5 titles. [TOP10](docs/TOP10.md) |
 | New episodes | Owner only. Badge and rail for followed series, polled every 6 h. [doc](docs/NEW_EPISODES_AND_NOTIFY.md) |
 | Notify me | For TMDB titles the catalog lacks; adult profiles; matching and push are for the owner account. Same doc |
 | New trailers | Recently released library titles with a trailer |
 | For You | AI taste picks and "Refine For You" thumbs. Needs a Claude subscription token or an API key ([AI backend](docs/AI_BACKEND.md)); rebuilt nightly |
-| Search | Titles, guide programmes, and people (actors and directors, typos tolerated). [PERSON_SEARCH](docs/PERSON_SEARCH.md). A natural-language fallback needs the AI key |
-| Ask Khouch | Plain-language discovery with a reason per title and follow-ups. [DISCOVER](docs/DISCOVER.md) |
+| Search | One box for titles, guide programmes and people (typos tolerated), and for requests: AI picks with a reason and follow-ups, optionally for the profiles watching together. [DISCOVER](docs/DISCOVER.md), [PERSON_SEARCH](docs/PERSON_SEARCH.md) |
 | Swipe to teach | Yes / No / Seen it on well-chosen posters; feeds For You |
 | Worth it? | A short spoiler-free AI note per title, with what to know before watching with kids |
 | Surprise trailers | Cached trailers back to back, picked for the profile |
 | One tile per title | Language and quality copies are grouped, with a "Watch in" picker in the apps. [VARIANTS](docs/VARIANTS.md) |
 | Weekly picks | Per profile: 8 picks with reasons each week, themed shelves, New for you, Hidden gems. Picks and shelves need the AI key. [WEEKLY_PICKS](docs/WEEKLY_PICKS.md) |
-| Movie night | Owner only. Three picks for the profiles that are watching; no AI call. [MOVIE_NIGHT](docs/MOVIE_NIGHT.md) |
 | Title links | `/open/<movie, series, disk or live>/<id>` opens a page and never auto-plays. [OPEN_LINKS](docs/OPEN_LINKS.md) |
 | Surround | 5.1 / 7.1 / Atmos badges, rail and filter, owner only and only where the audio is known. [SURROUND](docs/SURROUND.md) |
 

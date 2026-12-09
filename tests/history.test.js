@@ -132,7 +132,7 @@ test("normalizers drop junk and cap", () => {
 
 const SERVER = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
 test("history routes take no profile id: they only ever act on the active profile", () => {
-  for (const m of SERVER.matchAll(/app\.(?:get|post|put|delete)\("(\/api\/(?:history|play-something)[^"]*)"/g)) {
+  for (const m of SERVER.matchAll(/app\.(?:get|post|put|delete)\("(\/api\/history[^"]*)"/g)) {
     assert.ok(!/:profile|:pid/i.test(m[1]), m[1]);
   }
   const block = SERVER.slice(SERVER.indexOf("// ── Watch history"), SERVER.indexOf("// Saves playback position for a movie"));

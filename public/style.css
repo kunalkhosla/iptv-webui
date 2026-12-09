@@ -3899,7 +3899,7 @@ body.filter-open #scrim { opacity: 1; pointer-events: auto; }
 #player[data-mode="mini"] #player-dvr #dvr-range { flex-basis: 100%; order: 10; }
 .guide-program.replay::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); opacity: .55; }
 
-/* ── Match alerts, movie night, Top 10 (public/extras.js) ─────────────── */
+/* ── Match alerts, Top 10 (public/extras.js) ─────────────── */
 #match-strip { flex: 0 0 auto; margin: 0 0 4px; }
 .match-track {
   display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none;
@@ -3952,13 +3952,6 @@ body.filter-open #scrim { opacity: 1; pointer-events: auto; }
 .x-prog { display: flex; gap: 12px; padding: 6px 0; font-size: 14px; }
 .x-prog-when { flex: 0 0 110px; color: var(--fg-dim); }
 .x-channel .x-primary { margin-top: 12px; }
-.night-picks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
-.night-picks .x-note { grid-column: 1 / -1; }
-.night-tile { background: transparent; border: 0; padding: 0; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; min-width: 0; }
-.night-art { aspect-ratio: 2 / 3; border-radius: 8px; overflow: hidden; background: var(--bg-2) center / cover no-repeat; position: relative; border: 2px solid transparent; }
-.night-tile:hover .night-art, .night-tile:focus-visible .night-art { border-color: var(--accent); }
-.night-name { font-size: 13px; font-weight: 600; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.night-meta { font-size: 11px; color: var(--fg-dim); margin-top: 2px; }
 @media (max-width: 600px) {
   .match-track { padding-left: 16px; padding-right: 16px; }
   .rail-track.numbered { grid-auto-columns: 180px; }
@@ -4067,7 +4060,7 @@ body.filter-open #scrim { opacity: 1; pointer-events: auto; }
 .pd-pname { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pd-prole { font-size: 12px; color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 600px) { .pd-panel { width: 100%; top: 40%; border-left: 0; border-top: 1px solid var(--line); } }
-/* Watch history, Not interested, Play something (public/history.js) */
+/* Watch history, Not interested (public/history.js) */
 .x-history { width: min(760px, 100%); }
 .hist-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .hist-item { border-bottom: 1px solid var(--line); }
@@ -4085,32 +4078,32 @@ body.filter-open #scrim { opacity: 1; pointer-events: auto; }
 .wk-poster { flex-basis: 52px; }
 .wk-info { min-width: 0; }
 .wk-title { font-weight: 600; font-size: 14px; }
-.x-playsome { width: min(560px, 100%); }
-.ps-card { display: flex; gap: 16px; }
-.ps-poster { flex: 0 0 120px; }
-.ps-info { min-width: 0; }
-.ps-title { white-space: normal; font-size: 18px; }
-.ps-reason { margin-top: 6px; font-size: 12px; color: var(--accent); }
-.ps-plot { font-size: 13px; line-height: 1.45; max-height: 9em; overflow-y: auto; }
-.ps-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
 
-/* ── Ask Khouch, teach, "Worth it?", trailer reel (docs/DISCOVER.md) ── */
-#ask-btn {
-  display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; height: 36px; padding: 0 14px;
+/* ── Search AI picks, teach, "Worth it?", trailer reel (docs/DISCOVER.md) ── */
+#search-ask {
+  flex: 0 0 auto; height: 36px; padding: 0 14px;
   background: var(--bg-3); border: 1px solid var(--line); border-radius: 18px; color: var(--fg);
   font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
 }
-#ask-btn:hover, #ask-btn:focus-visible { border-color: var(--accent); color: var(--accent); }
-@media (max-width: 720px) { #ask-btn { padding: 0 9px; } #ask-btn span { display: none; } }
+#search-ask[hidden] { display: none; }
+#search-ask:hover, #search-ask:focus-visible { border-color: var(--accent); color: var(--accent); }
+/* A phone's header has no room for it: Ask sits with the tools instead. */
+#search-tools .ask-inline { display: none; }
+@media (max-width: 720px) { #search-ask { display: none; } #search-tools .ask-inline { display: inline-block; } }
 @media (max-width: 480px) { header { gap: 5px; padding: 0 8px; } header .header-spacer { display: none; } }
+#search-tools, #search-ai { padding: 0 20px; flex-shrink: 0; }
+/* A search scrolls as one page: instant results, then the picks right under them. */
+#search-all-view.is-search #search-all-results { flex: 0 0 auto; overflow: visible; padding-bottom: 12px; }
+#search-all-view.is-search #search-all-results .empty { flex: 0 0 auto; padding: 14px 0; }
+/* While searching on a phone the field gets the header's room. */
+@media (max-width: 600px) { header:has(.search-wrap.focused, .search-wrap.has-value) :is(.profile-chip-wrap, .settings-wrap) { display: none; } }
+#search-tools { margin-bottom: 12px; }
+#search-tools > .x-chips { align-items: center; }
+#search-ai { padding-bottom: 32px; }
+#search-tools[hidden], #search-ai[hidden], #search-all-results[hidden] { display: none; }
+.ask-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-top: 8px; font-size: 13px; }
+.ask-head h3 { margin: 0; }
 
-.x-card.x-ask { width: min(920px, 100%); height: 88vh; }
-.ask-form { display: flex; gap: 8px; }
-.ask-input {
-  flex: 1; min-width: 0; background: var(--bg-2); border: 1px solid var(--line); border-radius: 22px;
-  color: var(--fg); padding: 11px 18px; font-family: inherit; font-size: 15px;
-}
-.ask-input:focus { outline: none; border-color: var(--accent); }
 .ask-turns { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
 .ask-turns:empty { display: none; }
 .ask-turn { background: var(--bg-3); border-radius: 12px; padding: 4px 10px; font-size: 12px; }

@@ -1,11 +1,10 @@
-// Ask Khouch, Swipe to teach, "Worth it?" and the Surprise trailer reel
-// (docs/DISCOVER.md). Loaded after extras.js: uses xDialog / xEl / xApi /
+// The AI side of Search, Swipe to teach, "Worth it?" and the Surprise trailer
+// reel (docs/DISCOVER.md). Loaded after extras.js: uses xDialog / xEl / xApi /
 // xChip from there and state, el, toast, play, openMovie, openSeries,
 // toggleMyList, fetchHomeRails, refreshView from app.js.
 "use strict";
 
 const DISC = {
-  ask: { turns: [], data: null, shown: [], seq: 0 },
   teach: null,
   reel: null,
 };
@@ -38,64 +37,86 @@ function discButton(label, cls, onClick) {
   return b;
 }
 
-// ── Ask Khouch ──────────────────────────────────────────────────────────────
-async function openAsk() {
-  const body = xDialog("Ask Khouch", "x-ask");
-  const A = DISC.ask;
-  const log = xEl("div", "ask-turns");
-  const status = xEl("div", "ask-status");
-  status.setAttribute("aria-live", "polite");
-  const results = xEl("div", "ask-results");
-  const chips = xEl("div", "x-chips ask-chips");
-  const form = xEl("form", "ask-form");
-  const input = xEl("input", "ask-input");
-  input.type = "text";
-  input.maxLength = 200;
-  input.autocomplete = "off";
-  input.setAttribute("aria-label", "What do you want to watch?");
-  const go = xEl("button", "x-primary", "Ask");
-  go.type = "submit";
-  form.append(input);
-  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (Speech) {
-    const mic = discButton("Speak", "act-ghost ask-mic", () => {
-      const rec = new Speech();
-      rec.lang = navigator.language || "en-US";
-      rec.onresult = (e) => { input.value = e.results[0][0].transcript; send(input.value); };
-      rec.onerror = () => toast("Couldn't hear that", 2500);
-      rec.onend = () => { mic.textContent = "Speak"; };
-      mic.textContent = "Listening…";
-      try { rec.start(); } catch { mic.textContent = "Speak"; }
-    });
-    form.append(mic);
-  }
-  form.append(go);
-  const more = xEl("div", "ask-more");
-  more.append(
-    discButton("Teach my taste", "act-ghost", () => openTeach()),
-    discButton("Surprise trailers", "act-ghost", () => { xClose(); openReel(); }),
-  );
-  body.append(form, log, status, chips, results, more);
+// ── Search: AI picks ────────────────────────────────────────────────────────
+// One search box (app.js). Instant results never call the model; this adds the
+// examples, "watching with" and, after a submit, the picks below them.
+const SRCH = {
+  opts: null, loading: null,
+  with: new Set(), runtime: null, language: null, open: false,
+  turns: [], shown: [], data: null, at: null, seq: 0,
+};
+const searchText = () => el.search.value.trim();
 
-  let examples = [];
-  const render = () => {
-    input.placeholder = A.turns.length ? "Refine it: more recent, in Hindi…" : "What are you in the mood for?";
-    log.innerHTML = "";
-    if (A.turns.length) {
-      for (const t of A.turns) log.append(xEl("span", "ask-turn", t));
-      log.append(discButton("Start over", "ask-reset", () => { A.turns = []; A.data = null; A.shown = []; A.seq++; render(); input.focus(); }));
+function searchOptions() {
+  if (SRCH.opts) return Promise.resolve(SRCH.opts);
+  SRCH.loading ||= xApi("GET", "/api/ask")
+    .then((o) => (SRCH.opts = o))
+    .catch(() => null)
+    .finally(() => { SRCH.loading = null; });
+  return SRCH.loading;
+}
+
+function searchClearThread() {
+  SRCH.turns = [];
+  SRCH.shown = [];
+  SRCH.data = null;
+  SRCH.at = null;
+  SRCH.seq++;
+}
+
+// Show the tools and the AI section for what is in the box now.
+async function searchPanels() {
+  // Cleared by showSearchAll: a person or collection page takes no picks.
+  el.searchAllView.classList.add("is-search");
+  searchRender();
+  if (!SRCH.opts && (await searchOptions())) searchRender();
+}
+
+function showSearchHome() {
+  state.query = "";
+  unifiedSeq++; // a result still on its way must not paint over this
+  showSearchAll();
+  el.searchAllTitle.textContent = "Search";
+  el.searchAllResults.innerHTML = "";
+  searchPanels();
+}
+
+function searchRender() {
+  const o = SRCH.opts;
+  const usable = !!o?.available;
+  el.searchAsk.hidden = !usable;
+  if (state.view !== "search-all" || !el.searchAllView.classList.contains("is-search")) return;
+  const q = searchText();
+  const d = SRCH.at === q ? SRCH.data : null;
+  el.searchTools.hidden = !usable;
+  el.searchAi.hidden = !usable;
+  // A typed follow-up ("in Hindi") is not a title: only the picks make sense.
+  el.searchAllResults.hidden = !!d && d.turns?.length > 1 && d.turns[d.turns.length - 1] === q;
+  if (!usable) return;
+  searchToolsRender(o, q);
+  const box = el.searchAi;
+  box.innerHTML = "";
+  if (d && !d.skipped) {
+    const head = xEl("div", "ask-head");
+    head.append(xEl("h3", "search-all-section-title", d.source === "ai" ? "AI picks" : "Quick matches"));
+    if (d.understood) head.append(xEl("span", "ask-note", d.understood));
+    box.append(head);
+    if (d.turns?.length > 1) {
+      const log = xEl("div", "ask-turns");
+      for (const t of d.turns) log.append(xEl("span", "ask-turn", t));
+      log.append(discButton("Start over", "ask-reset", () => { searchClearThread(); searchRender(); el.search.focus(); }));
+      box.append(log);
     }
-    const d = A.data;
-    status.innerHTML = "";
-    if (d) {
-      if (d.pending) status.append(xEl("span", "ask-spin"), xEl("span", "", "Quick matches so far. Looking closer…"));
-      else status.append(xEl("span", "", [d.source === "ai" ? "AI picks" : "Quick matches", d.understood].filter(Boolean).join(": ")));
-      if (d.note) status.append(xEl("span", "ask-note", d.note));
-    }
-    chips.innerHTML = "";
-    for (const s of d ? d.suggestions || [] : examples) chips.append(xChip(s, false, () => send(s)));
-    results.innerHTML = "";
-    for (const it of d?.results || []) {
+    const status = xEl("div", "ask-status");
+    status.setAttribute("aria-live", "polite");
+    if (d.pending) status.append(xEl("span", "ask-spin"), xEl("span", "", d.results.length ? "Quick matches so far. Looking closer…" : "Looking…"));
+    if (d.note) status.append(xEl("span", "ask-note", d.note));
+    box.append(status);
+    const chips = xEl("div", "x-chips ask-chips");
+    for (const s of d.suggestions || []) chips.append(xChip(s, false, () => searchAsk(q, [...SRCH.turns, s])));
+    box.append(chips);
+    const results = xEl("div", "ask-results");
+    for (const it of d.results) {
       const card = discButton("", "ask-card", () => discOpen(it));
       card.dataset.key = `${it.mode}:${it.id}`;
       const info = xEl("div", "ask-info");
@@ -103,59 +124,132 @@ async function openAsk() {
       card.append(discArt(it, "ask-poster"), info);
       results.append(card);
     }
-    if (d && !d.pending && !(d.results || []).length) results.append(xEl("p", "x-note", "Nothing in the library fits all of that. Try loosening it."));
-  };
-
-  async function send(text) {
-    const t = String(text || "").trim();
-    if (!t) return;
-    input.focus(); // the chip that was pressed is about to be rebuilt
-    const seq = ++A.seq;
-    A.turns = [...A.turns, t].slice(-6);
-    input.value = "";
-    A.data = { pending: true, results: A.data?.results || [], suggestions: [] };
-    render();
-    const alive = () => seq === A.seq;
-    try {
-      let d = await xApi("POST", "/api/ask", { turns: A.turns, shown: A.shown });
-      if (!alive()) return;
-      A.data = d;
-      render();
-      const id = d.ask_id;
-      for (let i = 0; d.pending && id && i < 45; i++) {
-        await discSleep(1200);
-        if (!alive() || !results.isConnected) break;
-        const next = await xApi("GET", `/api/ask/${id}`);
-        if (!next.pending) { d = next; break; }
-      }
-      if (!alive()) return;
-      A.data = { ...d, pending: false };
-      A.shown = [...A.shown, ...A.data.results.map((r) => `${r.mode}:${r.id}`)].slice(-120);
-      render();
-    } catch {
-      if (!alive()) return;
-      if (A.data?.pending) A.data = { ...A.data, pending: false, source: "local", note: "Couldn't reach the server for more." };
-      render();
+    box.append(results);
+    if (!d.pending && !d.results.length) box.append(xEl("p", "x-note", "Nothing in the library fits all of that. Try loosening it."));
+  } else if (!q) {
+    box.append(xEl("h3", "x-label", "Try asking"));
+    const chips = xEl("div", "x-chips ask-chips");
+    for (const s of o.examples) {
+      chips.append(xChip(s, false, () => {
+        el.search.value = s;
+        syncSearchClearVisibility();
+        searchSubmit(true);
+      }));
     }
+    const more = xEl("div", "ask-more");
+    more.append(
+      discButton("Teach my taste", "act-ghost", () => openTeach()),
+      discButton("Surprise trailers", "act-ghost", () => openReel()),
+    );
+    box.append(chips, more);
   }
-  form.onsubmit = (e) => { e.preventDefault(); send(input.value); };
-  // Reopened while an answer was on its way: show what we had.
-  if (A.data?.pending) A.data = { ...A.data, pending: false, source: "local" };
-  render();
-  input.focus();
+}
+
+// "Watching with": one optional line that opens into the choices.
+function searchToolsRender(o, q) {
+  const tools = el.searchTools;
+  tools.innerHTML = "";
+  const names = o.profiles.filter((p) => SRCH.with.has(p.id)).map((p) => p.nick);
+  const summary = [
+    names.length ? names.join(" + ") : null,
+    SRCH.runtime ? `under ${SRCH.runtime} min` : null,
+    o.languages.find((l) => l.code === SRCH.language)?.label,
+  ].filter(Boolean).join(" · ");
+  const bar = xEl("div", "x-chips");
+  if (q) bar.append(discButton("Ask", "x-primary ask-inline", () => searchSubmit(true)));
+  const toggle = xChip(summary ? `Watching with: ${summary}` : "Watching with…", !!summary, () => { SRCH.open = !SRCH.open; searchRender(); });
+  toggle.id = "search-with";
+  toggle.setAttribute("aria-expanded", String(SRCH.open));
+  bar.append(toggle);
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (Speech) {
+    const mic = xChip("Speak", false, () => {
+      const rec = new Speech();
+      rec.lang = navigator.language || "en-US";
+      rec.onresult = (e) => {
+        el.search.value = e.results[0][0].transcript;
+        syncSearchClearVisibility();
+        searchSubmit(false);
+      };
+      rec.onerror = () => toast("Couldn't hear that", 2500);
+      rec.onend = () => { mic.textContent = "Speak"; };
+      mic.textContent = "Listening…";
+      try { rec.start(); } catch { mic.textContent = "Speak"; }
+    });
+    bar.append(mic);
+  }
+  if (!q && SRCH.with.size) bar.append(discButton("Suggest something", "x-primary", () => { SRCH.open = false; searchSubmit(true); }));
+  tools.append(bar);
+  if (!SRCH.open) return;
+  const changed = () => { searchClearThread(); searchRender(); };
+  const row = (label, chips) => {
+    const wrap = xEl("div", "x-chips");
+    wrap.append(...chips);
+    tools.append(xEl("h3", "x-label", label), wrap);
+  };
+  row("Who's watching", o.profiles.map((p) => xChip(p.nick, SRCH.with.has(p.id), () => {
+    if (!SRCH.with.delete(p.id)) SRCH.with.add(p.id);
+    changed();
+  })));
+  row("Length", [null, ...o.runtimes].map((m) => xChip(m ? `Under ${m} min` : "Any", SRCH.runtime === m, () => { SRCH.runtime = m; changed(); })));
+  row("Language", [{ code: null, label: "Any" }, ...o.languages].map((l) => xChip(l.label, SRCH.language === l.code, () => { SRCH.language = l.code; changed(); })));
+}
+
+// Enter (force = false) or Ask / a spoken-for choice (force = true).
+async function searchSubmit(force) {
+  clearTimeout(searchTimer);
+  const q = searchText();
+  if (!q && !(force && SRCH.with.size)) {
+    showSearchHome();
+    return;
+  }
+  if (state.playing && el.player.dataset.mode === "theater") setPlayerMode("mini");
+  let found = null;
+  if (q) {
+    state.query = q;
+    showSearchAll();
+    found = await renderUnifiedSearch(q);
+    updateUrl({ push: false });
+    // Superseded or failed: without the counts, do not guess that it is dry.
+    if (searchText() !== q || (!force && !found)) return;
+  }
+  if (!(await searchOptions())?.available) return;
+  const turns = !q ? [] : SRCH.turns[SRCH.turns.length - 1] === q ? SRCH.turns : [...SRCH.turns, q];
+  await searchAsk(q, turns, force ? null : { auto: true, hits: found?.hits ?? 0, people: found?.people ?? 0 });
+}
+
+async function searchAsk(at, turns, auto) {
+  const seq = ++SRCH.seq;
+  const alive = () => seq === SRCH.seq;
+  SRCH.at = at;
+  // Until the server says whether this is a question at all, show nothing new.
+  SRCH.data = auto ? null : { pending: true, turns, results: SRCH.data?.results || [], suggestions: [] };
+  searchRender();
   try {
-    const home = await xApi("GET", "/api/ask");
-    if (!home.available) {
-      A.data = null;
-      chips.innerHTML = "";
-      status.textContent = "Ask Khouch isn't available for this account.";
-      form.hidden = true;
-      return;
+    let d = await xApi("POST", "/api/ask", {
+      turns: turns.slice(-6), shown: SRCH.shown, with: [...SRCH.with], max_runtime: SRCH.runtime, language: SRCH.language, ...auto,
+    });
+    if (!alive()) return;
+    SRCH.data = d;
+    if (!d.skipped) SRCH.turns = d.turns;
+    searchRender();
+    if (!auto && !d.skipped) el.searchAi.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const id = d.ask_id;
+    for (let i = 0; d.pending && id && i < 45; i++) {
+      await discSleep(1200);
+      if (!alive()) return;
+      const next = await xApi("GET", `/api/ask/${id}`);
+      if (!next.pending) { d = next; break; }
     }
-    examples = home.examples;
-    if (!A.data) render();
+    if (!alive()) return;
+    SRCH.data = { ...d, pending: false };
+    SRCH.shown = [...SRCH.shown, ...d.results.map((r) => `${r.mode}:${r.id}`)].slice(-120);
+    searchRender();
   } catch {
-    status.textContent = "Couldn't load. Try again in a moment.";
+    if (!alive()) return;
+    if (SRCH.data?.pending) SRCH.data = { ...SRCH.data, pending: false, source: "local", note: "Couldn't reach the server for more." };
+    else if (!SRCH.data) toast("Couldn't ask just now.", 3000);
+    searchRender();
   }
 }
 
@@ -535,7 +629,5 @@ document.addEventListener("keydown", (e) => {
 // Back leaves the reel.
 window.addEventListener("popstate", closeReel);
 
-{
-  const askBtn = document.getElementById("ask-btn");
-  if (askBtn) askBtn.onclick = () => openAsk();
-}
+// The page may have opened on a search before this file ran.
+if (state.view === "search-all") searchPanels();

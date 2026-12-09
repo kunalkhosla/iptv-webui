@@ -90,10 +90,6 @@
     </button>
   </nav>
   <span class="header-spacer"></span>
-  <button id="ask-btn" type="button" title="Ask Khouch what to watch" aria-label="Ask Khouch">
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/><path d="M12 8l1 2.5 2.5 1-2.5 1-1 2.500-1-2.500-2.5-1 2.5-1z"/></svg>
-    <span>Ask</span>
-  </button>
   <span class="search-wrap">
     <span class="search-icon" aria-hidden="true">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -101,9 +97,10 @@
         <line x1="16.5" y1="16.5" x2="21" y2="21"/>
       </svg>
     </span>
-    <input id="search" autocomplete="off" spellcheck="false" aria-label="Search" />
+    <input id="search" autocomplete="off" spellcheck="false" aria-label="Search or ask" enterkeyhint="search" maxlength="200" />
     <button id="search-clear" type="button" title="Clear search" aria-label="Clear search" hidden>×</button>
   </span>
+  <button id="search-ask" type="button" title="Ask for AI picks" hidden>Ask</button>
   <span id="conns" title="Active panel connections / max allowed by your subscription" hidden></span>
   <span class="panel-wrap"><button id="panel-switch" title="Switch panel host" hidden></button></span>
   <button id="refresh" title="Refresh library (rescans the panel)" aria-label="Refresh" hidden>↻</button>
@@ -263,7 +260,9 @@
       <button id="search-all-back" type="button">‹ Back</button>
       <span id="search-all-title"></span>
     </div>
+    <div id="search-tools" hidden></div>
     <div id="search-all-results"></div>
+    <div id="search-ai" hidden></div>
   </section>
 
   <div id="player" hidden>

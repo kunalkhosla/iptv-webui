@@ -128,7 +128,7 @@ test("backend choice: a subscription token means the API is never used", () => {
   assert.equal(probe(base).n, "none");
 });
 
-test("server: NL search and the assistant run on the CLI, kid gating intact", { timeout: 90_000 }, async (t) => {
+test("server: the assistant runs on the CLI, kid gating intact", { timeout: 90_000 }, async (t) => {
   const movies = [1, 2, 3].map((i) => ({ stream_id: 100 + i, name: `Fake Film ${i} (2010)`, category_id: "10", container_extension: "mp4" }));
   const panel = http.createServer((req, res) => {
     const a = new URL(req.url, "http://x").searchParams.get("action");
@@ -171,7 +171,8 @@ test("server: NL search and the assistant run on the CLI, kid gating intact", { 
   assert.ok(ready, "server did not index the fake panel");
 
   const found = await json("/api/search/all?q=" + encodeURIComponent("something funny tonight"));
-  assert.deepEqual(found.live.map((c) => c.name), ["Fake Film Channel"], "translated query was not applied");
+  assert.deepEqual(found.live, []);
+  assert.deepEqual(cli.entries(), [], "typing in search must never call the model");
 
   const ask = (headers) => json("/api/assistant", { method: "POST", headers, body: JSON.stringify({ utterance: "play the fake film" }) });
   const adult = await ask();

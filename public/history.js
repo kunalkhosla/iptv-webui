@@ -1,4 +1,4 @@
-// Watch history, "Not interested" and Play something (docs/HISTORY.md).
+// Watch history and "Not interested" (docs/HISTORY.md).
 // Loaded after extras.js: uses xDialog / xEl / xApi from there and state,
 // toast, play, openMovie, openSeries, fetchHomeRails, refreshView from app.js.
 "use strict";
@@ -213,58 +213,4 @@ function histPosterMenuActions(dd, mode, item) {
     closeMovie?.();
     histRefreshLocal();
   });
-}
-
-// ── Play something ──────────────────────────────────────────────────────────
-// Offers one title; only the Play button starts anything (a movie), a series
-// opens its page.
-const PLAYSOME = { shown: [] };
-async function openPlaySomething(mode, short) {
-  PLAYSOME.shown = [];
-  await playSomethingNext(mode, short, xDialog("Play something", "x-night x-playsome"));
-}
-async function playSomethingNext(mode, short, body) {
-  body.innerHTML = "";
-  body.append(xEl("p", "x-note", "Finding something…"));
-  const q = `mode=${mode}${short ? "&short=1" : ""}&exclude=${PLAYSOME.shown.join(",")}`;
-  const d = await histCall("GET", `/api/play-something?${q}`);
-  body.innerHTML = "";
-  if (!d || !d.item) {
-    body.append(xEl("p", "x-note", PLAYSOME.shown.length ? "That's everything I can suggest right now." : "Nothing to suggest right now."));
-    return;
-  }
-  const it = d.item;
-  PLAYSOME.shown.push(it.id);
-  const card = xEl("div", "ps-card");
-  const poster = xEl("div", "hist-poster ps-poster");
-  const art = it.poster || it.icon;
-  if (art) poster.style.backgroundImage = `url("${art}")`;
-  const info = xEl("div", "ps-info");
-  info.append(xEl("div", "rem-title ps-title", it.name));
-  const meta = [it.year, it.us_cert, it.runtime ? `${it.runtime} min` : null, it.rating ? `★ ${Number(it.rating).toFixed(1)}` : null].filter(Boolean).join(" · ");
-  if (meta) info.append(xEl("div", "rem-status", meta));
-  info.append(xEl("div", "ps-reason", d.reason));
-  if (it.plot) info.append(xEl("p", "ps-plot", it.plot));
-  card.append(poster, info);
-  body.append(card);
-  const row = xEl("div", "ps-actions");
-  const go = xEl("button", "x-primary", mode === "movie" ? "Play" : "Open");
-  go.type = "button";
-  go.onclick = () => {
-    xClose();
-    if (mode === "movie") play("movie", { id: it.id, name: it.name, container: it.container || "mp4" }, it.name);
-    else openSeries(it);
-  };
-  const more = xEl("button", "act-ghost", "Another");
-  more.type = "button";
-  more.onclick = () => playSomethingNext(mode, short, body);
-  const det = xEl("button", "act-ghost", "Details");
-  det.type = "button";
-  det.onclick = () => { xClose(); (mode === "movie" ? openMovie(it, "movie") : openSeries(it)); };
-  row.append(go, more, det);
-  if (mode === "movie") {
-    const sh = xChip("Under 100 min", !!short, () => { short = !short; PLAYSOME.shown = []; playSomethingNext(mode, short, body); });
-    row.append(sh);
-  }
-  body.append(row);
 }

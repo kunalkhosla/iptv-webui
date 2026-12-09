@@ -1,10 +1,10 @@
-# Ask Khouch, Swipe to teach, "Worth it?", Surprise trailers
+# Search, Swipe to teach, "Worth it?", Surprise trailers
 
-Four ways to find something to watch. Web: the Ask button in the header (teach
-and trailers are inside it) and "Worth it?" on a title page. The TV and phone
-apps have the same screens.
+One Search on web, phone / tablet and TV finds titles and people, and answers
+requests with AI picks. Teach and trailers are on the empty search; "Worth it?"
+is on a title page.
 
-All four work on movies and series, for the owner account (they need the TMDB
+The AI picks, teach, "Worth it?" and trailers work on movies and series, for the owner account (they need the TMDB
 cache, which is keyed by the owner panel's ids). Every title offered comes from
 the catalog behind the profile's own gates (language picks, kid certificates,
 Not interested); a PIN-locked profile is closed by the usual middleware.
@@ -13,21 +13,31 @@ Nothing here opens the provider or starts a stream: Play is always a tap.
 Code: `lib/discover.js` (logic), `lib/discover-routes.js` (routes), `lib/ai.js`
 (`askPicks`, `titleVerdict`).
 
-## Ask Khouch
+## Search and its AI picks
 
-Plain language ("something tense like Fauda, under 2 hours, not too grim") and
-follow-ups ("more recent", "in Hindi") that keep the context. The client sends
-every turn (the last 6); the server holds no conversation.
+- Typing shows the instant results (titles, people, channels). No model call:
+  `/api/search/*` never asks one.
+- Submitting (Enter, the keyboard's Search, voice) sends `auto: true` with how
+  much was found. The server answers `skipped` for a title or a name. It answers
+  with picks when the words read like a request ("funny hindi movie",
+  "something like Fauda", a question), or two or more words found fewer than 3
+  things and no person.
+- **Ask** (and an example, or "Suggest something") always asks.
+- Picks show under the instant results, each with a reason. Follow-ups ("more
+  recent", "in Hindi", or the chips) keep the context; any other new text starts
+  over. The client sends every turn (the last 6); the server holds no
+  conversation.
+- The empty search shows example requests.
 
 | Route | |
 |---|---|
-| `GET /api/ask` | `{ available, ai, examples }` |
-| `POST /api/ask` `{ turns, shown }` | `{ ask_id, pending, source: "local", results, understood, suggestions, note }` at once |
+| `GET /api/ask` | `{ available, ai, examples, profiles, active, languages, runtimes }` |
+| `POST /api/ask` `{ turns, shown, with?, max_runtime?, language?, auto?, hits?, people? }` | `{ skipped, turns, ask_id, pending, source: "local", results, understood, suggestions, note }` at once |
 | `GET /api/ask/{ask_id}` | `{ pending: true }`, then the same shape with `source: "ai"` |
 
 Results are tiles (`id, mode, name, poster, icon, year, us_cert, runtime,
 genres, container, reason`). `shown` (`"movie:1"`) is only used by "Show me
-others".
+others". `turns` in the answer is what was kept.
 
 1. The words are parsed deterministically (the search facet vocabulary in
    `lib/query-facets.js`, plus length, "like X", "not too ...", moods, recency).
@@ -39,8 +49,29 @@ others".
    only if the catalog has it and it fits the hard limits. Reasons are stripped
    to plain text.
 
-Without a model (none configured, account not the owner, quota, failure) the
-quick matches are the answer.
+Without a model (none configured, quota, failure) the quick matches are the
+answer. Off the owner account `available` is false and Search is titles only.
+
+## Watching with
+
+Optional: which profiles are watching, a maximum length, a language. "Movie
+night with the kids", "... with everyone" or "... with <profile name>" chooses
+people by words. With people chosen:
+
+- Certificates: every chosen profile AND the asking profile must allow the title
+  (unrated is hidden from kids). A child among them also keeps it to what that
+  child browses.
+- Excluded: anything a chosen profile watched, started or thumbed down.
+- Ranking (`lib/watching-with.js`): each viewer's genre / language affinity and
+  stored For You picks, the least keen viewer weighted as much as the average.
+- An empty question means a film for those people.
+- Only this account's profiles count. A PIN-locked profile cannot ask
+  ([PROFILE_PIN](PROFILE_PIN.md)); choosing one as a viewer only narrows and
+  re-orders. Another adult's likes are never given to the model when a child is
+  asking or the account has a PIN.
+
+Code: `lib/discover.js` (when it is a request, refinements, names),
+`lib/discover-routes.js`, `public/discover.js`.
 
 ## Swipe to teach
 
