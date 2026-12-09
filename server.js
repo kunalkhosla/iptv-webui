@@ -20204,6 +20204,19 @@ app.get("/api/cameras/frame/:token", cameraOwnerOnly, async (req, res, next) => 
   } catch (e) { next(e); }
 });
 
+// Owner-only: send the popup for a camera to one TV that is on screen now (a test; the
+// same path and the same settings, snooze and quiet-hours rules as a sensor trigger).
+app.post("/api/cameras/test", cameraOwnerOnly, cameraJson, (req, res) => {
+  const cam = cameraCfg.cameras.find((c) => c.id === String(req.body?.camera || ""));
+  const dev = String(req.body?.deviceId || "");
+  if (!cam) return res.status(404).json({ error: "no camera" });
+  const hit = cameraTargets().find(({ d }) => d.id === dev);
+  if (!hit) return res.status(409).json({ error: "device not eligible" });
+  if (!cameraSettingsLimit.allow(req.user.id)) return res.status(429).json({ error: "slow down" });
+  if (!cameraPopup({ camera: cam, label: "Test" }, hit.d, hit.s)) return res.status(409).json({ error: "camera off or quiet hours for this device" });
+  res.json({ sent: true });
+});
+
 app.post("/api/cameras/close/:token", cameraOwnerOnly, (req, res) => {
   const lease = cameraLeases.get(req.params.token, req.user.id, req.profileId);
   if (lease) cameraLeases.close(lease);
@@ -20263,6 +20276,13 @@ function cameraTargets() {
   }
   return out;
 }
+function cameraPopup(ev, d, s) {
+  if (!s.cameras.includes(ev.camera.id) || camerasLib.inQuietHours(s.quiet, Date.now(), cameraCfg.tz)) return false;
+  cameraFrames.warm(ev.camera);
+  remote.send(d, { type: "camera", camera: ev.camera.id, name: ev.camera.name, label: ev.label, durationMs: s.durationS * 1000 });
+  console.log(`[cameras] popup ${ev.camera.id} (${ev.label}) -> ${d.name}`);
+  return true;
+}
 let cameraPolling = false;
 async function cameraTick() {
   if (cameraPolling) return;
@@ -20278,19 +20298,13 @@ async function cameraTick() {
       for (const { d } of cameraTargets()) remote.send(d, { type: "camera_notice", message: "Lots of activity, popups paused" });
       console.log("[cameras] storm: popups paused");
     }
-    for (const ev of events) {
-      for (const { d, s } of cameraTargets()) {
-        if (!s.cameras.includes(ev.camera.id) || camerasLib.inQuietHours(s.quiet, Date.now(), cameraCfg.tz)) continue;
-        cameraFrames.warm(ev.camera);
-        remote.send(d, { type: "camera", camera: ev.camera.id, name: ev.camera.name, label: ev.label, durationMs: s.durationS * 1000 });
-        console.log(`[cameras] popup ${ev.camera.id} (${ev.label}) -> ${d.name}`);
-      }
-    }
+    for (const ev of events) for (const { d, s } of cameraTargets()) cameraPopup(ev, d, s);
   } catch (e) { console.warn(`[cameras] tick failed: ${e.message}`); } finally { cameraPolling = false; }
 }
 if (cameraCfg.enabled) {
   setInterval(cameraTick, cameraCfg.pollMs).unref();
-  console.log(`[cameras] ${cameraCfg.cameras.length} camera(s), ${cameraEngine.entities().length} trigger(s)`);
+  if (cameraCfg.keepWarm) for (const c of cameraCfg.cameras) if (c.rtsp) cameraFrames.keepWarm(c);
+  console.log(`[cameras] ${cameraCfg.cameras.length} camera(s), ${cameraEngine.entities().length} trigger(s)${cameraCfg.keepWarm ? ", rtsp kept warm" : ""}`);
 }
 
 app.get("/api/index/:mode(live|movie|series|disk)", (req, res) => {

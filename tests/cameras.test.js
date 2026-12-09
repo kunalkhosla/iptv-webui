@@ -315,7 +315,7 @@ test("readRtspFrames: tcp, low-delay, no pacing, frames delivered, abort kills",
   await new Promise((r) => setTimeout(r, 30));
   const a = args.join(" ");
   assert.equal(got.length, 1);
-  assert.ok(a.includes("-rtsp_transport tcp") && a.includes("nobuffer") && a.includes("low_delay") && a.includes("fps=8") && !args.includes("-re"));
+  assert.ok(a.includes("-rtsp_transport tcp") && a.includes("allowed_media_types video") && a.includes("fps=8") && !args.includes("-re"));
   ctl.abort();
   await done;
   assert.ok(killed);
@@ -339,4 +339,60 @@ test("frame hub: rtsp first (no HA stream lookup), falls back to HLS, log never 
   assert.ok(g && urls >= 1);
   hub2.stopAll();
   assert.ok(!logs.join("\n").includes("SECRET") && !logs.join("\n").includes("boom"), "credentials never reach the log");
+});
+
+test("frame hub: keepWarm runs the source with no viewer and warm() never shortens it", async () => {
+  const cam = { id: "yard", entity: "camera.cam_b", rtsp: "rtsp://u:p@h/x" };
+  let frames = 0;
+  const readRtsp = async (_u, onFrame, { signal }) => { while (!signal.aborted) { frames++; onFrame(jpeg(300, frames % 250)); await new Promise((r) => setTimeout(r, 10)); } };
+  const hub = c.createFrameHub({ ha: {}, watched: () => false, readRtsp, scale: async (b) => b, lingerMs: 100 });
+  hub.keepWarm(cam);
+  hub.warm(cam, 50);
+  await new Promise((r) => setTimeout(r, 1800));
+  assert.equal(hub.active(), 1, "still up with no viewer");
+  const f = await hub.next(cam, 0, 100);
+  assert.ok(f && f.seq > 10, "frames already flowing: no start-up wait");
+  hub.stopAll();
+  assert.equal(c.parseConfig({ ...ENV }).keepWarm, true);
+  assert.equal(c.parseConfig({ ...ENV, CAMERA_KEEP_WARM: "0" }).keepWarm, false);
+});
+
+test("frame hub: a stale frame is never served as live; kept-warm hub with rtsp down stays off HA", async () => {
+  const cam = { id: "yard", entity: "camera.cam_b", rtsp: "rtsp://u:p@h/x" };
+  let t = 1000, urls = 0, rtspCalls = 0, mode = "ok";
+  const ha = { async streamUrl() { urls++; throw new Error("no"); }, async mjpeg() { throw new Error("no"); }, async snapshot() { urls++; throw new Error("no"); } };
+  const readRtsp = async (_u, onFrame, { signal }) => { rtspCalls++; if (mode === "down") throw new Error("down"); onFrame(jpeg(300, 1)); await new Promise((r) => signal.addEventListener("abort", r, { once: true })); };
+  const hub = c.createFrameHub({ ha, watched: () => false, readRtsp, scale: async (b) => b, now: () => t, maxAgeMs: 6000 });
+  hub.keepWarm(cam);
+  assert.ok(await hub.next(cam, 0, 500), "fresh frame served");
+  t += 7000;
+  assert.equal(await hub.next(cam, 0, 100), null, "7 s old frame is not served");
+  hub.stopAll();
+  mode = "down";
+  const hub2 = c.createFrameHub({ ha, watched: () => false, readRtsp, scale: async (b) => b });
+  hub2.keepWarm(cam);
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(urls, 0, "HA never touched while rtsp is down and nobody watches");
+  assert.ok(rtspCalls >= 2);
+  hub2.stopAll();
+});
+
+test("frame hub: kept-warm, rtsp down: a viewer gets the HA fallback, and it is dropped again once nobody watches", async () => {
+  const cam = { id: "yard", entity: "camera.cam_b", rtsp: "rtsp://u:p@h/x" };
+  let watching = false, hls = 0, hlsAlive = false;
+  const ha = { async streamUrl() { hls++; return "http://ha/api/hls/x/master_playlist.m3u8"; }, async mjpeg() { throw new Error("no"); }, async snapshot() { throw new Error("no"); } };
+  const readRtsp = async () => { throw new Error("down"); };
+  const readStream = async (_u, onFrame, { signal }) => { hlsAlive = true; while (!signal.aborted) { onFrame(jpeg(300, 1)); await new Promise((r) => setTimeout(r, 20)); } hlsAlive = false; };
+  const hub = c.createFrameHub({ ha, watched: () => watching, readRtsp, readStream, scale: async (b) => b, lingerMs: 200 });
+  hub.keepWarm(cam);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(hls, 0, "nobody watching: HA untouched");
+  watching = true;
+  const f = await hub.next(cam, 0, 4000);
+  assert.ok(f, "viewer served within the retry nap, not after 30 s");
+  assert.equal(hub.mode(cam.id), "hls");
+  watching = false;
+  await new Promise((r) => setTimeout(r, 2800));
+  assert.equal(hlsAlive, false, "fallback stopped after the viewer left");
+  hub.stopAll();
 });

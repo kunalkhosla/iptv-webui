@@ -147,6 +147,14 @@ test("cameras: popup, live view, allowlist, kids, limits", { timeout: 90_000 }, 
   assert.equal(z.body.snooze.kind, "time");
   await post("/api/cameras/snooze", { deviceId: TV, mode: "resume" }, "PUT");
 
+  // Owner test endpoint: sends the popup to a TV that is on screen, nothing else.
+  assert.equal((await post("/api/cameras/test", { camera: "nope", deviceId: TV })).status, 404);
+  assert.equal((await post("/api/cameras/test", { camera: "driveway", deviceId: "not-a-tv" })).status, 409);
+  const tst = await post("/api/cameras/test", { camera: "driveway", deviceId: TV });
+  assert.deepEqual(tst.body, { sent: true });
+  const tcmd = await until("test popup", async () => (await poll(again.seq)).find((c) => c.type === "camera" && c.label === "Test"), 20);
+  assert.equal(tcmd.camera, "driveway");
+
   // Storm: too many triggers in a short time pause popups, with one notice.
   await sleep(3500);
   await pulse("binary_sensor.fd_door", 1200); await sleep(300);
