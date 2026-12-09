@@ -20120,6 +20120,176 @@ app.post("/api/remote/handoff/take", remoteJson, async (req, res, next) => {
 });
 const cleanDeviceName = (v) => String(v ?? "").replace(/[^\p{L}\p{N} .,'()_-]/gu, "").trim().slice(0, 40);
 
+// --- Cameras (lib/cameras.js, docs/CAMERAS.md) --------------------------
+// A few allowlisted Home Assistant cameras for the owner household: a popup on
+// TVs that are on screen when a trigger sensor fires, and a live view. Kid
+// profiles may see exactly these cameras and nothing else of HA. Nothing here
+// touches the IPTV provider.
+const camerasLib = require("./lib/cameras");
+const cameraCfg = camerasLib.parseConfig(process.env);
+const cameraJson = express.json({ limit: "2kb" });
+const cameraSettingsFile = path.join(DATA_DIR, "camera-settings.json");
+let cameraSettings = {};
+try { cameraSettings = JSON.parse(fs.readFileSync(cameraSettingsFile, "utf8")) || {}; } catch { cameraSettings = {}; }
+function saveCameraSettings() {
+  try {
+    fs.writeFileSync(cameraSettingsFile + ".tmp", JSON.stringify(cameraSettings), { mode: 0o600 });
+    fs.renameSync(cameraSettingsFile + ".tmp", cameraSettingsFile);
+  } catch (e) { console.warn(`[cameras] save settings failed: ${e.message}`); }
+}
+const cameraSettingsFor = (userId, deviceId) => camerasLib.normSettings(cameraSettings[`${userId}:${deviceId}`], cameraCfg.cameras);
+const cameraPublic = () => cameraCfg.cameras.map((c) => ({ id: c.id, name: c.name }));
+const cameraOwnerOnly = (req, res, next) => {
+  if (!cameraCfg.enabled || !ownerUser() || req.user?.id !== ownerUser().id || req.automation) return res.status(404).json({ error: "no cameras" });
+  next();
+};
+const cameraHa = cameraCfg.enabled ? camerasLib.createHaClient({ base: cameraCfg.base, token: cameraCfg.token }) : null;
+const cameraLeases = camerasLib.createStreamLeases({ secret: PROXY_SECRET, maxStreams: cameraCfg.maxStreams });
+const cameraFrames = cameraCfg.enabled
+  ? camerasLib.createFrameHub({ ha: cameraHa, watched: (id) => cameraLeases.watching(id), log: (m) => console.warn(`[cameras] ${m}`) })
+  : null;
+const cameraOpenLimit = camerasLib.createRateLimiter({ max: 30, windowMs: 60_000 });
+const cameraFrameLimit = camerasLib.createRateLimiter({ max: 40, windowMs: 5_000 });
+const cameraSettingsLimit = camerasLib.createRateLimiter({ max: 30, windowMs: 60_000 });
+
+app.get("/api/cameras", cameraOwnerOnly, (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const out = { cameras: cameraPublic(), defaultDurationS: cameraCfg.defaultDurationS };
+  const dev = String(req.query.deviceId || "");
+  if (camerasLib.DEVICE_RE.test(dev)) Object.assign(out, { settings: cameraSettingsFor(req.user.id, dev) }, cameraSnoozeState(req.user.id, dev));
+  res.json(out);
+});
+
+app.put("/api/cameras/settings", cameraOwnerOnly, cameraJson, (req, res) => {
+  const dev = String(req.body?.deviceId || "");
+  if (!camerasLib.DEVICE_RE.test(dev)) return res.status(400).json({ error: "bad device" });
+  if (!cameraSettingsLimit.allow(req.user.id)) return res.status(429).json({ error: "slow down" });
+  const key = `${req.user.id}:${dev}`;
+  if (!cameraSettings[key] && Object.keys(cameraSettings).length >= 64) return res.status(400).json({ error: "too many devices" });
+  cameraSettings[key] = camerasLib.normSettings(req.body?.settings, cameraCfg.cameras);
+  saveCameraSettings();
+  res.json({ settings: cameraSettings[key] });
+});
+
+app.post("/api/cameras/open", cameraOwnerOnly, cameraJson, (req, res) => {
+  const cam = cameraCfg.cameras.find((c) => c.id === String(req.body?.camera || ""));
+  const dev = String(req.body?.deviceId || "");
+  if (!cam) return res.status(404).json({ error: "no camera" });
+  if (!camerasLib.DEVICE_RE.test(dev)) return res.status(400).json({ error: "bad device" });
+  if (!cameraOpenLimit.allow(req.user.id)) return res.status(429).json({ error: "slow down" });
+  const lease = cameraLeases.open({ userId: req.user.id, profileId: req.profileId, deviceId: dev, cameraId: cam.id });
+  if (!lease.ok) return res.status(503).json({ error: "busy" });
+  res.set("Cache-Control", "no-store");
+  res.json({ name: cam.name, token: lease.token, ttlMs: lease.ttlMs });
+});
+
+// The latest frame newer than ?since (long-poll, 204 when none arrives in time).
+app.get("/api/cameras/frame/:token", cameraOwnerOnly, async (req, res, next) => {
+  try {
+    const lease = cameraLeases.get(req.params.token, req.user.id, req.profileId);
+    if (!lease) return res.status(410).json({ error: "gone" });
+    if (!cameraFrameLimit.allow(lease.sid)) return res.status(429).json({ error: "slow down" });
+    const cam = cameraCfg.cameras.find((c) => c.id === lease.cameraId);
+    if (!cam) return res.status(410).json({ error: "gone" });
+    const since = Math.max(0, Math.floor(Number(req.query.since)) || 0);
+    let gone = false;
+    res.on("close", () => { gone = true; });
+    const f = await cameraFrames.next(cam, since);
+    if (gone || res.writableEnded) return;
+    res.set({ "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+    if (!f) return res.status(204).end();
+    res.set({ "Content-Type": "image/jpeg", "X-Frame-Seq": String(f.seq), "Content-Length": String(f.jpg.length) });
+    res.end(f.jpg);
+  } catch (e) { next(e); }
+});
+
+app.post("/api/cameras/close/:token", cameraOwnerOnly, (req, res) => {
+  const lease = cameraLeases.get(req.params.token, req.user.id, req.profileId);
+  if (lease) cameraLeases.close(lease);
+  res.json({ ok: true });
+});
+
+// Snooze (per TV, held here so it survives restarts and works from any screen).
+const cameraSnoozeFile = path.join(DATA_DIR, "camera-snooze.json");
+let cameraSnoozeInit = {};
+try { cameraSnoozeInit = JSON.parse(fs.readFileSync(cameraSnoozeFile, "utf8")) || {}; } catch { cameraSnoozeInit = {}; }
+const cameraSnoozes = camerasLib.createSnoozes({ initial: cameraSnoozeInit });
+function saveCameraSnoozes() {
+  try {
+    fs.writeFileSync(cameraSnoozeFile + ".tmp", JSON.stringify(cameraSnoozes.toJSON()), { mode: 0o600 });
+    fs.renameSync(cameraSnoozeFile + ".tmp", cameraSnoozeFile);
+  } catch (e) { console.warn(`[cameras] save snooze failed: ${e.message}`); }
+}
+const playingKeyOf = (d) => (d?.playing ? `${d.playing.mode}:${d.playing.id}` : null);
+function cameraSnoozeState(userId, deviceId) {
+  const d = remote.get(userId, deviceId);
+  const z = cameraSnoozes.active(`${userId}:${deviceId}`, playingKeyOf(d));
+  const v = d ? remote.view(d).playing : null;
+  return { snooze: z ? { until: z.until, kind: z.kind, remainingMs: Math.max(0, z.until - Date.now()) } : null, playing: v ? { title: v.title || "", mode: v.mode } : null };
+}
+app.put("/api/cameras/snooze", cameraOwnerOnly, cameraJson, (req, res) => {
+  const dev = String(req.body?.deviceId || "");
+  if (!camerasLib.DEVICE_RE.test(dev)) return res.status(400).json({ error: "bad device" });
+  if (!cameraSettingsLimit.allow(req.user.id)) return res.status(429).json({ error: "slow down" });
+  const d = remote.get(req.user.id, dev);
+  const key = `${req.user.id}:${dev}`;
+  const mode = String(req.body?.mode || "");
+  const now = Date.now();
+  if (mode === "resume") cameraSnoozes.clear(key);
+  else if (mode === "2h") cameraSnoozes.set(key, now + 2 * 3600e3);
+  else if (mode === "tonight") cameraSnoozes.set(key, now + camerasLib.msUntilHour(7, now, cameraCfg.tz));
+  else if (mode === "title") {
+    const v = d && remote.view(d).playing;
+    if (!v) return res.status(409).json({ error: "nothing_playing" });
+    const left = v.durationMs > 0 ? Math.max(0, v.durationMs - v.positionMs) + 10 * 60e3 : 0;
+    cameraSnoozes.set(key, now + Math.min(left || 6 * 3600e3, 8 * 3600e3), `${v.mode}:${v.id}`);
+  } else return res.status(400).json({ error: "bad mode" });
+  saveCameraSnoozes();
+  if (d) remote.send(d, { type: "camera_state" });
+  res.json(cameraSnoozeState(req.user.id, dev));
+});
+
+// Popups: while a TV that wants them is on screen, watch the trigger sensors
+// and tell it. No eligible TV = no polling, and the next reading is a baseline.
+const cameraEngine = camerasLib.createTriggerEngine({ cameras: cameraCfg.cameras, cooldownMs: cameraCfg.cooldownMs, holdMs: cameraCfg.holdMs, stormMax: cameraCfg.stormMax });
+function cameraTargets() {
+  const out = [];
+  for (const { userId, d } of remote.onScreenTvs()) {
+    if (userId !== ownerUser()?.id || !d.profileId || remoteLockedOut(userId, d.id)) continue;
+    const s = cameraSettingsFor(userId, d.id);
+    if (s.on && s.cameras.length && !cameraSnoozes.active(`${userId}:${d.id}`, playingKeyOf(d))) out.push({ d, s });
+  }
+  return out;
+}
+let cameraPolling = false;
+async function cameraTick() {
+  if (cameraPolling) return;
+  cameraPolling = true;
+  try {
+    if (!cameraTargets().length) return cameraEngine.reset();
+    const states = new Map();
+    await Promise.all(cameraEngine.entities().map(async (e) => {
+      try { states.set(e, await cameraHa.sensorState(e)); } catch { states.set(e, "unavailable"); }
+    }));
+    const { events, notice } = cameraEngine.observe(states);
+    if (notice) {
+      for (const { d } of cameraTargets()) remote.send(d, { type: "camera_notice", message: "Lots of activity, popups paused" });
+      console.log("[cameras] storm: popups paused");
+    }
+    for (const ev of events) {
+      for (const { d, s } of cameraTargets()) {
+        if (!s.cameras.includes(ev.camera.id) || camerasLib.inQuietHours(s.quiet, Date.now(), cameraCfg.tz)) continue;
+        remote.send(d, { type: "camera", camera: ev.camera.id, name: ev.camera.name, label: ev.label, durationMs: s.durationS * 1000 });
+        console.log(`[cameras] popup ${ev.camera.id} (${ev.label}) -> ${d.name}`);
+      }
+    }
+  } catch (e) { console.warn(`[cameras] tick failed: ${e.message}`); } finally { cameraPolling = false; }
+}
+if (cameraCfg.enabled) {
+  setInterval(cameraTick, cameraCfg.pollMs).unref();
+  console.log(`[cameras] ${cameraCfg.cameras.length} camera(s), ${cameraEngine.entities().length} trigger(s)`);
+}
+
 app.get("/api/index/:mode(live|movie|series|disk)", (req, res) => {
   const mode = req.params.mode;
   const ix = indexes[mode];

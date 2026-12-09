@@ -89,6 +89,7 @@ the features marked "owner only", work only for the owner's panel account.
 |---|---|
 | TV Guide | Time grid with a now line and language / genre chips |
 | Reminders | "Remind me" on a future programme: in-app banner, plus a Home Assistant push if configured (owner household only). Never opens a stream. [REMINDERS](docs/REMINDERS.md) |
+| Cameras | A few Home Assistant cameras: a corner popup on TVs when a doorstep / driveway sensor fires, and a live view. Allowlisted by env, owner household only, never touches the IPTV provider. [CAMERAS](docs/CAMERAS.md) |
 | Match alerts | Follow teams or events found in the guide; owner only. [MATCH_ALERTS](docs/MATCH_ALERTS.md) |
 | Rewind / catch-up | Only channels the provider archives. **Tested against a fake panel only; behaviour on a real provider is unverified.** [CATCHUP](docs/CATCHUP.md) |
 | Buffering rescue | Switches to a healthier copy of the same channel, with undo. [LIVE_RESCUE](docs/LIVE_RESCUE.md) |
@@ -164,6 +165,7 @@ build is slow on a large panel.
 | `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`; `AI_MODEL`, `AI_ASSISTANT_MODEL` | AI features, via the Claude Code CLI on a subscription or the API ([AI backend](docs/AI_BACKEND.md)) |
 | `OPENSUBTITLES_API_KEY`, `OPENSUBTITLES_USER`, `OPENSUBTITLES_PASS` | Subtitles |
 | `HA_URL`, `HA_TOKEN`, `HA_NOTIFY_SERVICE`, `HA_NOTIFY_PROFILES` | Home Assistant pushes (reminders, match alerts, Notify me) |
+| `CAMERA_ALLOWLIST`, `CAMERA_TRIGGERS`, `CAMERA_COOLDOWN_S`, `CAMERA_POPUP_S`, `CAMERA_MAX_STREAMS`, `CAMERA_POLL_MS`, `CAMERA_TZ` | Cameras (docs/CAMERAS.md); off unless allowlist, `HA_URL` and `HA_TOKEN` are set |
 | `WEEKLY_PICKS_DAY`, `WEEKLY_PICKS_TIME` | When the weekly picks are due (Friday 17:00) |
 | `HOME_TZ`, `HOME_COUNTRY`, `HOLIDAY_SETS` | Viewing context for recommendations (neutral defaults, `global` holidays) |
 | `LINK_BASE_URL`, `ANDROID_APP_LINKS` | Public origin for title and unlock links; Android App Links |
