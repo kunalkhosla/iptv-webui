@@ -396,3 +396,37 @@ test("frame hub: kept-warm, rtsp down: a viewer gets the HA fallback, and it is 
   assert.equal(hlsAlive, false, "fallback stopped after the viewer left");
   hub.stopAll();
 });
+
+test("rtsp main stream: vaapi args, hub prefers it and falls back to the sub stream", async () => {
+  const { EventEmitter } = require("node:events");
+  let args;
+  const spawnImpl = (_b, a) => { args = a; const p = new EventEmitter(); p.stdout = new EventEmitter(); p.kill = () => setImmediate(() => p.emit("close")); setImmediate(() => p.emit("close")); return p; };
+  await c.readRtspFrames("rtsp://u:p@h/m", () => {}, { spawnImpl, vaapi: "/dev/dri/renderD128", width: 960, quality: 6, fps: 10 });
+  const a = args.join(" ");
+  assert.ok(a.includes("-hwaccel vaapi") && a.includes("scale_vaapi=w='min(960,iw)'") && a.includes("hwdownload") && a.includes("-q:v 6"));
+  const cfg = c.parseConfig({ ...ENV, CAMERA_RTSP_HD: "Yard=rtsp://u:p@h/main,Front Door=http://x/y" });
+  assert.equal(cfg.cameras.find((x) => x.id === "yard").rtspHd, "rtsp://u:p@h/main");
+  assert.equal(cfg.cameras.find((x) => x.id === "front-door").rtspHd, undefined);
+  const cam = { id: "yard", entity: "camera.cam_b", rtsp: "rtsp://u:p@h/sub", rtspHd: "rtsp://u:p@h/main" };
+  let hdOk = true; const seen = [];
+  const readRtsp = async (u, onFrame, o) => { seen.push(u.endsWith("main") ? `hd:${o.vaapi ? "hw" : "sw"}` : "sub"); if (u.endsWith("main") && !hdOk) throw new Error("x"); while (!o.signal.aborted) { onFrame(jpeg(300, 1)); await new Promise((r) => setTimeout(r, 10)); } };
+  const mk = () => c.createFrameHub({ ha: {}, watched: () => true, readRtsp, vaapi: "/dev/dri/renderD128", scale: async (b) => b, lingerMs: 100 });
+  let hub = mk();
+  await hub.next(cam, 0, 1000);
+  assert.equal(hub.mode(cam.id), "rtsp-hd");
+  assert.equal(seen[0], "hd:hw");
+  hub.stopAll();
+  hdOk = false; seen.length = 0;
+  hub = mk();
+  await hub.next(cam, 0, 1000);
+  assert.equal(hub.mode(cam.id), "rtsp");
+  assert.deepEqual(seen, ["hd:hw", "sub"]);
+  hub.stopAll();
+  for (const v of ["0", "off", "false", "-x", "dev/dri"]) assert.equal(c.parseConfig({ ...ENV, CAMERA_VAAPI: v }).vaapi, "", v);
+  assert.equal(c.parseConfig({ ...ENV, CAMERA_VAAPI: "/dev/dri/renderD129" }).vaapi, "/dev/dri/renderD129");
+  hub = c.createFrameHub({ ha: {}, watched: () => true, readRtsp, vaapi: "", scale: async (b) => b });
+  seen.length = 0; hdOk = true;
+  await hub.next(cam, 0, 1000);
+  assert.equal(hub.mode(cam.id), "rtsp", "no vaapi device configured: sub stream only");
+  hub.stopAll();
+});

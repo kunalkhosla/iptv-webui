@@ -20147,7 +20147,7 @@ const cameraOwnerOnly = (req, res, next) => {
 const cameraHa = cameraCfg.enabled ? camerasLib.createHaClient({ base: cameraCfg.base, token: cameraCfg.token }) : null;
 const cameraLeases = camerasLib.createStreamLeases({ secret: PROXY_SECRET, maxStreams: cameraCfg.maxStreams });
 const cameraFrames = cameraCfg.enabled
-  ? camerasLib.createFrameHub({ ha: cameraHa, fps: cameraCfg.fps, width: cameraCfg.width, watched: (id) => cameraLeases.watching(id), log: (m) => console.warn(`[cameras] ${m}`) })
+  ? camerasLib.createFrameHub({ ha: cameraHa, fps: cameraCfg.fps, width: cameraCfg.width, hdWidth: cameraCfg.hdWidth, hdQuality: cameraCfg.hdQuality, vaapi: cameraCfg.vaapi, watched: (id) => cameraLeases.watching(id), log: (m) => console.warn(`[cameras] ${m}`) })
   : null;
 const cameraOpenLimit = camerasLib.createRateLimiter({ max: 30, windowMs: 60_000 });
 const cameraFrameLimit = camerasLib.createRateLimiter({ max: 150, windowMs: 5_000 });
@@ -20303,7 +20303,7 @@ async function cameraTick() {
 }
 if (cameraCfg.enabled) {
   setInterval(cameraTick, cameraCfg.pollMs).unref();
-  if (cameraCfg.keepWarm) for (const c of cameraCfg.cameras) if (c.rtsp) cameraFrames.keepWarm(c);
+  if (cameraCfg.keepWarm) for (const c of cameraCfg.cameras) if (c.rtsp || (c.rtspHd && cameraCfg.vaapi)) cameraFrames.keepWarm(c);
   console.log(`[cameras] ${cameraCfg.cameras.length} camera(s), ${cameraEngine.entities().length} trigger(s)${cameraCfg.keepWarm ? ", rtsp kept warm" : ""}`);
 }
 
