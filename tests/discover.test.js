@@ -171,3 +171,23 @@ test("who the words say is watching", () => {
   assert.deepEqual(d.watchersIn("a film for everyone", people).ids, ["a", "k", "n"]);
   assert.deepEqual(d.watchersIn("dances with wolves", people).ids, []);
 });
+
+test("worth it: the note is never cut mid-sentence", () => {
+  const one = "Not quite your lane: it's darker and more nihilistic than your taste, but the smart structure rewards you.";
+  const two = `${one} ${"It also runs very long and keeps going ".repeat(8)}.`;
+  assert.equal(d.shapeWhyYou({ why_you: one }), one);
+  assert.equal(d.shapeWhyYou({ why_you: two }), one, "only whole sentences");
+  assert.equal(d.shapeWhyYou({ why_you: "and ".repeat(100) }), null, "one endless sentence: ask again");
+  assert.equal(d.shapeWhyYou({ why_you: "" }), "");
+  // Longer than the prompt asks, still whole.
+  const long = `${"word ".repeat(45)}end.`;
+  assert.equal(d.shapeWhyYou({ why_you: long }), long);
+  assert.equal(d.shapeVerdict({ why: "and ".repeat(100) }), null);
+  assert.equal(d.shapeVerdict({ why: two }).why, one);
+  // Abbreviations and initials are not sentence ends.
+  assert.equal(d.wholeSentences("Good fun. Like Dr. Strange or J. K. Rowling at their best", 40), "Good fun.");
+  assert.equal(d.wholeSentences('He says "run." Then it gets loud and stays loud', 20), 'He says "run."');
+  assert.equal(d.wholeSentences("A film about the U.S. Army and more words", 25), "");
+  assert.equal(d.wholeSentences("Good. Think Ocean's No. 1 crew and more", 30), "Good.");
+  assert.equal(d.shapeVerdict({ why: "Fine.", themes: "war, ".repeat(80) }), null, "a warning is never trimmed");
+});

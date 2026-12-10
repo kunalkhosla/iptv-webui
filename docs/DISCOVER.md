@@ -103,7 +103,11 @@ themes } }`. Levels: none, mild, moderate, strong, unknown. A kid profile gets
 only `heads_up`, and nothing when there is nothing to note.
 
 The title part is generated once and kept (`data/worth-cache.json`, by TMDB
-id); `why_you` is per profile, refreshed after 30 days. The model sees only the
+id); `why_you` is per profile, refreshed after 30 days. Text is never cut
+mid-sentence: whole sentences up to a ceiling well above what the prompt asks
+for, and one retry for a shorter answer if even the first sentence is over it.
+Cached notes carry `ver` (`WORTH_VERSION` in `lib/discover.js`); older ones are
+written again on their next view. The model sees only the
 TMDB premise, genres, certificate and keywords, is told to give no spoilers,
 and every client labels the note as AI and fallible.
 

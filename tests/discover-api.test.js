@@ -73,7 +73,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       also: [{ title: "A Film That Does Not Exist", year: 2020, reason: "invented" }, { title: "Cellar Door", year: 2020, reason: "horror" }, { title: "The Long Siege", year: 2019, reason: "too long" }],
     };
   } else if (system.startsWith("You write a short")) {
-    out = { why: "A steady, tense evening.", violence: "moderate", language: "mild", sex: "none", themes: "crime", why_you: /Viewer's taste/.test(user) ? "Close to what you liked." : "" };
+    out = { why: "A steady, tense evening.", violence: "moderate", language: "mild", sex: "none", themes: "crime", why_you: !/Viewer's taste/.test(user) ? "" : /too long/.test(user) ? "Close to what you liked." : "and ".repeat(100) };
   }
   fs.appendFileSync(${JSON.stringify(modelLog)}, JSON.stringify({ kind: system.startsWith("You help a household") ? "ask" : system.startsWith("You write a short") ? "verdict" : "other", user }) + "\\n");
   emit({ type: "system", subtype: "init", tools: ["StructuredOutput"], mcp_servers: [] });
@@ -82,6 +82,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 `, { mode: 0o755 });
   const calls = () => (fs.existsSync(modelLog) ? fs.readFileSync(modelLog, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
   fs.writeFileSync(path.join(data, "tmdb-cache.json"), JSON.stringify(tmdb));
+  // A note cached by the version that cut text mid-sentence.
+  fs.writeFileSync(path.join(data, "worth-cache.json"), JSON.stringify({ titles: { "movie:9000": { v: { why: "An old note cut off and\u2026", violence: "mild", language: "mild", sex: "none", themes: "" }, at: Date.now() } }, why: {} }));
   fs.mkdirSync(path.join(data, "trailers"));
   // Cached trailers for all but one film.
   for (const [id] of FILMS.slice(0, 7)) fs.writeFileSync(path.join(data, "trailers", `${KEY(id)}.mp4`), Buffer.alloc(200_000, 1));
@@ -260,11 +262,13 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const verdict = await settle("/api/worth/movie/100", (b) => b.status !== "pending");
   assert.equal(verdict.status, "ready");
   assert.equal(verdict.ai, true);
+  assert.equal(verdict.why, "A steady, tense evening.", "the old cut-off note was written again");
   assert.equal(verdict.why_you, "Close to what you liked.");
   assert.equal(verdict.heads_up.violence, "moderate");
   await j("/api/worth/movie/100");
   const notes = calls().filter((c) => c.kind === "verdict");
-  assert.equal(notes.length, 2, "the shared note and this profile's line, then cached");
+  assert.equal(notes.length, 3, "the shared note, this profile's line (asked again: too long), then cached");
+  assert.ok(/too long/.test(notes[2].user));
   assert.ok(!/Viewer's taste|Night Ferry/.test(notes[0].user), "the note everyone reads is written without anyone's taste");
   assert.ok(/Viewer's taste/.test(notes[1].user));
   assert.equal((await j("/api/worth/movie/4242")).status, 404);
