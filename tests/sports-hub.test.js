@@ -163,3 +163,11 @@ test("review round 2: follows with a typed football, single-sport channels, pref
   assert.equal(one("Sports 1", "Live Rugby League Football: Wigan v Leeds"), "rugby");
   assert.equal(one("Sports 1", "Live: Grand Slam of Darts: Final"), "other");
 });
+
+test("review round 3: one match on US and UK channels is Soccer; bare 'football' follow and Night Football follows survive migration", () => {
+  const prog = (chan, id) => ch(id, chan, [p("LIVE Football: Arsenal v Chelsea", -0.5, 2.5)]);
+  const ev = m.findSportEvents({ now, channels: [prog("US| ESPN+ 1", "a"), prog("UK| Sky Sports Main Event", "b"), prog("UK| TNT Sports 1", "c")] });
+  assert.deepEqual(ev.map((e) => e.sport), ["soccer"]);
+  const mig = (l) => m.migrateFollowSports(l).map((f) => f.label || f);
+  assert.deepEqual(mig(["Football", "Sunday Night Football"]), ["Football", "Sunday Night Football"]);
+});
