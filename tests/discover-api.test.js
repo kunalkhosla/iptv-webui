@@ -157,7 +157,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   // Follow-up keeps the context.
   const next = (await post("/api/ask", { turns: ["something tense, under 2 hours", "in Hindi"] })).body;
   assert.ok(next.results.length >= 1);
-  assert.ok(next.results.every((r) => [101, 103, 106, DUB].includes(r.id)));
+  assert.ok(next.results.every((r) => [101, 103, 106].includes(r.id)));
   await settle(`/api/ask/${next.ask_id}`, (b) => b.pending === false);
   // Same question again: from the cache, no second model call.
   const before = calls().length;
@@ -228,12 +228,12 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const hiAsk = (await post("/api/ask", { turns: ["something tense"], language: "hi" })).body;
   assert.match(hiAsk.understood, /Hindi/);
   const hiDone = await settle(`/api/ask/${hiAsk.ask_id}`, (b) => b.pending === false);
-  const hiOk = new Set([101, 103, 106, DUB]);
+  const hiOk = new Set([101, 103, 106]);
   assert.ok(hiDone.results.length && hiDone.results.every((r) => hiOk.has(r.id)), JSON.stringify(hiDone.results.map((r) => r.id)));
   assert.match(hiDone.understood, /Hindi/);
   const hiPrompt = calls().filter((c) => c.kind === "ask").pop().user;
   assert.match(hiPrompt, /Required language: Hindi/);
-  assert.ok(!hiDone.results.some((r) => r.id === LOOSE || r.id === 107), "an untagged dual-audio copy is not Hindi");
+  assert.ok(!hiDone.results.some((r) => r.id === LOOSE || r.id === 107 || r.id === 100 || r.id === DUB), "a dubbed copy is not Hindi");
   const hiLines = hiPrompt.split("Candidates")[1];
   assert.ok(!/Orchard Road|The Long Siege|Little Rockets|Cellar Door/.test(hiLines), "no English-only filler in the pool");
   const stranger = (await post("/api/ask", { turns: ["a drama"], with: ["nobody"] })).body;

@@ -43,10 +43,11 @@ others". `turns` in the answer is what was kept.
    `lib/query-facets.js`, plus length, "like X", "not too ...", moods, recency).
    Length, language, year, kind, excluded genres and "for the kids" are hard
    limits. An asked-for language overrides the profile's browse picks and is a hard
-   filter on the copy shown: a native title or a copy dubbed / tagged in it
-   (never the original-language copy of a title that merely has a dub). The model
-   is told the language, the header keeps it, and when fewer than 6 titles match
-   `note` says "Only N Hindi titles match." instead of padding.
+   filter on the title's ORIGINAL language (TMDB `original_language`, the name tag
+   only without TMDB data): Hindi means natively Hindi. Dubs never qualify, however
+   they are tagged or categorised; a Western film with a Hindi dub is English. The
+   copy shown is the native one. The model is told the language, the header keeps
+   it, and when fewer than 6 titles match `note` says "Only N Hindi titles match." instead of padding.
 2. The catalog is ranked against that; the top matches are returned at once.
 3. The best 90 go to the model, which picks and gives a one-line reason, and may
    name other titles. A pick must be an id it was given; a named title is used
