@@ -10079,7 +10079,7 @@ app.post("/api/history/watched", express.json(), async (req, res, next) => {
       delete st.seriesDone[sidKey];
       // A finished-and-nothing-after pointer must not outlive "mark unwatched".
       const le = st.lastEpisode?.[sidKey];
-      if (le && typeof le === "object" && le.done && (episodeId === undefined || gone.has(String(le.episode_id)))) delete le.done;
+      if (le && typeof le === "object" && le.done && ((episodeId === undefined && season === undefined) || gone.has(String(le.episode_id)))) { delete le.done; le.when = Date.now(); }
     }
     scheduleUserStateSave();
     res.json({ ok: true, count: ids.length });
