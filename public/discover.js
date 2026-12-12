@@ -228,7 +228,7 @@ const IDLE_ASK_MS = 800;
 const SRCH_CACHE = new Map(); // normalized query + watching -> final answer, or "skip"
 function searchIdleCancel() {
   clearTimeout(SRCH.idleTimer);
-  if (SRCH.data?.idle && SRCH.data.pending) { SRCH.seq++; SRCH.data = null; }
+  if (SRCH.data?.idle && SRCH.data.pending) { SRCH.seq++; SRCH.data = null; SRCH.at = null; SRCH.turns = SRCH.turns.slice(0, -1); searchRender(); }
 }
 function searchIdleSchedule(q) {
   clearTimeout(SRCH.idleTimer);
@@ -263,7 +263,7 @@ async function searchAsk(at, turns, auto, cacheKey) {
       turns: turns.slice(-6), shown: SRCH.shown, with: [...SRCH.with], max_runtime: SRCH.runtime, language: SRCH.language, ...auto,
     });
     if (!alive()) return;
-    if (cacheKey && d.skipped) SRCH_CACHE.set(cacheKey, "skip");
+    if (cacheKey && d.skipped && !d.retry) SRCH_CACHE.set(cacheKey, "skip");
     // An idle ask shows no quick matches: the spinner row, then the picks.
     if (auto?.idle && !d.skipped) d = { ...d, idle: true, results: [], note: null, pending: true };
     SRCH.data = d;

@@ -35,3 +35,14 @@ test("a descriptor inside a title in the catalog is still a title", () => {
 test("long text is never classified", () => {
   assert.ok(!yes("courtroom drama ".repeat(20)));
 });
+
+test("a name with a genre, and a title being typed, stay plain", () => {
+  const t = si.titleIndex(() => ["Action Jackson", "Horror Story", "The Heist Night"], () => "v");
+  const pn = (q) => ["tom hanks"].includes(q.toLowerCase());
+  const c = (q) => si.classify(q, { titles: t, personNamed: pn }).descriptive;
+  assert.ok(!c("tom hanks comedy"));
+  assert.ok(!c("action jack"));
+  assert.ok(!c("horror sto"));
+  assert.ok(!c("the heist night"));
+  assert.ok(c("comedy about a heist"));
+});

@@ -10584,8 +10584,8 @@ const PERSON_FOLD_SCORE = 2.5;
 // also gets the AI picks and loses fuzzy word-prefix title matches.
 const searchIntent = require("./lib/search-intent");
 const intentTitles = searchIntent.titleIndex(function* () {
-  for (const m of ["movie", "series"]) for (const s of indexes[m].byId.values()) yield cleanPanelTitle(s.name || "") || s.name;
-}, () => `${indexes.movie.byId.size}:${indexes.series.byId.size}:${Math.floor(Date.now() / 600e3)}`);
+  for (const m of ["movie", "series", "disk"]) for (const s of indexes[m].byId.values()) yield cleanPanelTitle(s.name || "") || s.name;
+}, () => `${indexes.movie.byId.size}:${indexes.series.byId.size}:${indexes.disk.byId.size}`);
 function personNamedIn(q) {
   const idx = personIndexFor();
   if (!idx) return false;
@@ -10849,7 +10849,7 @@ app.get("/api/search/all", async (req, res, next) => {
         // residual) keep every match so the popularity sort sees them all.
         // A description ("courtroom drama") keeps whole-word title hits and the
         // named person's titles; word prefixes and cast fragments are noise.
-        if (descriptive && nameLow && titleScore < 3 && titleScore !== PERSON_FOLD_SCORE) continue;
+        if (descriptive && mode !== "disk" && nameLow && titleScore < 3 && titleScore !== PERSON_FOLD_SCORE) continue;
         if (nameLow && titleScore === 0) {
           if (castOnly >= limit * 10) continue;
           castOnly++;
@@ -10890,7 +10890,7 @@ app.get("/api/search/all", async (req, res, next) => {
       // contains the word ("The Sholay Girl"); a prefix beats a mid-title hit.
       const tj = normalizeForSearch(cleanPanelTitle(s.name || "") || s.name || "");
       const bonus = !rank ? 0 : (tj === normQ || dropLeadingArticle(tj) === normQ) ? 10 : tj.startsWith(normQ + " ") ? 5 : (" " + tj + " ").includes(" " + normQ + " ") ? 2 : 0;
-      if (descriptive && !folded && bonus < 2) continue;
+      if (descriptive && mode !== "live" && mode !== "disk" && !folded && bonus < 2) continue;
       ranked.push({ s, rank: Math.max(rank + bonus, folded ? 4 : 0), dtKey: dedupKeyOf(s) });
     }
     // Same-titleKey candidates (dub variants of one show) tiebreak on
