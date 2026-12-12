@@ -171,3 +171,11 @@ test("review round 3: one match on US and UK channels is Soccer; bare 'football'
   const mig = (l) => m.migrateFollowSports(l).map((f) => f.label || f);
   assert.deepEqual(mig(["Football", "Sunday Night Football"]), ["Football", "Sunday Night Football"]);
 });
+
+test("cluster sport: a named sport beats the other fallback; two bare US votes do not beat a soccer listing", () => {
+  const mk = (chan, id, title) => ch(id, chan, [p(title, -0.5, 2.5)]);
+  let ev = m.findSportEvents({ now, channels: [mk("UK| Sports 1", "a", "LIVE: Arsenal v Chelsea"), mk("UK| Sports 2", "b", "LIVE: Arsenal v Chelsea"), mk("UK| Sky Sports", "c", "LIVE Premier League: Arsenal v Chelsea")] });
+  assert.deepEqual(ev.map((e) => e.sport), ["soccer"]);
+  ev = m.findSportEvents({ now, channels: [mk("US| ESPN+ 1", "a", "LIVE Football: Arsenal v Chelsea"), mk("US| ESPN+ 2", "b", "LIVE Football: Arsenal v Chelsea"), mk("UK| Sky Sports", "c", "LIVE Football: Arsenal v Chelsea")] });
+  assert.deepEqual(ev.map((e) => e.sport), ["soccer"]);
+});
