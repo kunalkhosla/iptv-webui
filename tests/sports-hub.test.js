@@ -116,11 +116,13 @@ test("follows saved when football meant soccer are migrated; American football f
   assert.equal(m.parseFollow("NFL american football").sport, "football");
 });
 
-test("a followed soccer team still matches; a football follow matches NFL, not soccer", () => {
+test("a followed soccer team still matches; typed football takes either; soccer only soccer", () => {
   const soccer = m.parseFollow("Liverpool soccer");
   const r = m.matchProgramme(soccer, p("Liverpool v Arsenal", -0.5, 2.5, "Premier League"), "Sky Sports");
   assert.ok(r);
-  assert.equal(m.matchProgramme(m.parseFollow("Liverpool football"), p("Liverpool v Arsenal", -0.5, 2.5, "Premier League"), "Sky Sports"), null);
+  // A typed "football" is ambiguous and takes either code.
+  assert.ok(m.matchProgramme(m.parseFollow("Liverpool football"), p("Liverpool v Arsenal", -0.5, 2.5, "Premier League"), "Sky Sports"));
+  assert.equal(m.matchProgramme(m.parseFollow("Liverpool soccer"), p("Liverpool v Arsenal", -0.5, 2.5, "NFL"), "Sports"), null);
 });
 
 test("review fixes: bare Football on any channel, Boxing Day, channel prefixes, migration qualifiers", () => {
@@ -141,4 +143,23 @@ test("review fixes: bare Football on any channel, Boxing Day, channel prefixes, 
   assert.deepEqual(mig(["Canadian football", "NFL football", "Gaelic football Dublin", "Arsenal football"]),
     ["Canadian football", "NFL football", "Gaelic football Dublin", "Arsenal soccer"]);
   assert.deepEqual(mig(mig(["Arsenal football"])), ["Arsenal soccer"]);
+});
+
+test("review round 2: follows with a typed football, single-sport channels, prefixes", () => {
+  // "Arsenal football" (typed after the split) still finds a soccer airing; "Arsenal soccer" too.
+  const prog = p("Arsenal v Chelsea", -0.5, 2.5, "Live football");
+  assert.ok(m.findEvents({ now, follows: [{ id: "a", label: "Arsenal football" }], channels: [ch("a", "UK| Sky Sports Main Event", [prog])] }).length);
+  assert.ok(m.findEvents({ now, follows: [{ id: "a", label: "Arsenal soccer" }], channels: [ch("a", "UK| Sky Sports Main Event", [prog])] }).length);
+  assert.ok(m.findEvents({ now, follows: [{ id: "a", label: "Liverpool soccer" }], channels: [ch("a", "NBC Sports", [p("Liverpool v Man City", -0.5, 2.5, "Live football")])] }).length);
+  // Channels named for one sport.
+  assert.equal(one("NBA TV", "Lakers v Celtics", "Live"), "basketball");
+  assert.equal(one("Tennis Channel", "Live: Djokovic v Alcaraz"), "tennis");
+  assert.equal(one("MLB Network", "Live: Yankees v Red Sox"), "baseball");
+  assert.equal(one("Boxing HD", "Live: Canelo v Crawford"), "combat");
+  // Network names that look like a country prefix, and unprefixed Fox Sports.
+  assert.equal(one("NFL | RedZone", "Live Football: Giants at Cowboys"), "football");
+  assert.equal(one("FOX Sports 1", "Live Football: Ohio State at Michigan"), "football");
+  // Another code named beside "football" is not soccer.
+  assert.equal(one("Sports 1", "Live Rugby League Football: Wigan v Leeds"), "rugby");
+  assert.equal(one("Sports 1", "Live: Grand Slam of Darts: Final"), "other");
 });
