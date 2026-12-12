@@ -98,7 +98,7 @@ function searchRender() {
   box.innerHTML = "";
   if (d && !d.skipped) {
     const head = xEl("div", "ask-head");
-    head.append(xEl("h3", "search-all-section-title", d.source === "ai" ? "AI picks" : "Quick matches"));
+    head.append(xEl("h3", "search-all-section-title", d.source === "ai" || d.idle ? "AI picks" : "Quick matches"));
     if (d.understood) head.append(xEl("span", "ask-note", d.understood));
     box.append(head);
     if (d.turns?.length > 1) {
@@ -109,7 +109,7 @@ function searchRender() {
     }
     const status = xEl("div", "ask-status");
     status.setAttribute("aria-live", "polite");
-    if (d.pending) status.append(xEl("span", "ask-spin"), xEl("span", "", d.results.length ? "Quick matches so far. Looking closer…" : "Looking…"));
+    if (d.pending) status.append(xEl("span", "ask-spin"), xEl("span", "", d.idle ? "Finding picks…" : d.results.length ? "Quick matches so far. Looking closer…" : "Looking…"));
     if (d.note) status.append(xEl("span", "ask-note", d.note));
     box.append(status);
     const chips = xEl("div", "x-chips ask-chips");
@@ -198,6 +198,7 @@ function searchToolsRender(o, q) {
 // Enter (force = false) or Ask / a spoken-for choice (force = true).
 async function searchSubmit(force) {
   clearTimeout(searchTimer);
+  clearTimeout(SRCH.idleTimer);
   const q = searchText();
   if (!q && !(force && SRCH.with.size)) {
     showSearchHome();
@@ -212,13 +213,45 @@ async function searchSubmit(force) {
     updateUrl({ push: false });
     // Superseded or failed: without the counts, do not guess that it is dry.
     if (searchText() !== q || (!force && !found)) return;
+    // The pause already brought the picks for these words.
+    if (!force && SRCH.at === q && SRCH.data?.idle) return;
   }
   if (!(await searchOptions())?.available) return;
   const turns = !q ? [] : SRCH.turns[SRCH.turns.length - 1] === q ? SRCH.turns : [...SRCH.turns, q];
   await searchAsk(q, turns, force ? null : { auto: true, hits: found?.hits ?? 0, people: found?.people ?? 0 });
 }
 
-async function searchAsk(at, turns, auto) {
+// A pause in typing (>= 800 ms): the server answers only when the words describe
+// what to watch (lib/search-intent.js). The title results are already on screen;
+// the picks join them above when they land, and any failure leaves things as they are.
+const IDLE_ASK_MS = 800;
+const SRCH_CACHE = new Map(); // normalized query + watching -> final answer, or "skip"
+function searchIdleCancel() {
+  clearTimeout(SRCH.idleTimer);
+  if (SRCH.data?.idle && SRCH.data.pending) { SRCH.seq++; SRCH.data = null; }
+}
+function searchIdleSchedule(q) {
+  clearTimeout(SRCH.idleTimer);
+  if (q.length < 3 || q.length > 160) return;
+  SRCH.idleTimer = setTimeout(() => searchIdleAsk(q), IDLE_ASK_MS);
+}
+async function searchIdleAsk(q) {
+  if (searchText() !== q || SRCH.at === q || state.view !== "search-all") return;
+  if (!(await searchOptions())?.available || searchText() !== q) return;
+  const key = [q.toLowerCase().replace(/\s+/g, " "), [...SRCH.with].sort().join(","), SRCH.runtime, SRCH.language].join("|");
+  const hit = SRCH_CACHE.get(key);
+  if (hit === "skip") return;
+  if (hit) {
+    SRCH.at = q;
+    SRCH.data = hit;
+    SRCH.turns = hit.turns;
+    searchRender();
+    return;
+  }
+  await searchAsk(q, SRCH.turns[SRCH.turns.length - 1] === q ? SRCH.turns : [...SRCH.turns, q], { auto: true, idle: true }, key);
+}
+
+async function searchAsk(at, turns, auto, cacheKey) {
   const seq = ++SRCH.seq;
   const alive = () => seq === SRCH.seq;
   SRCH.at = at;
@@ -230,6 +263,9 @@ async function searchAsk(at, turns, auto) {
       turns: turns.slice(-6), shown: SRCH.shown, with: [...SRCH.with], max_runtime: SRCH.runtime, language: SRCH.language, ...auto,
     });
     if (!alive()) return;
+    if (cacheKey && d.skipped) SRCH_CACHE.set(cacheKey, "skip");
+    // An idle ask shows no quick matches: the spinner row, then the picks.
+    if (auto?.idle && !d.skipped) d = { ...d, idle: true, results: [], note: null, pending: true };
     SRCH.data = d;
     if (!d.skipped) SRCH.turns = d.turns;
     searchRender();
@@ -242,11 +278,18 @@ async function searchAsk(at, turns, auto) {
       if (!next.pending) { d = next; break; }
     }
     if (!alive()) return;
+    if (auto?.idle) {
+      // The model did not answer: plain results, silently.
+      if (d.source !== "ai" || !d.results.length) { SRCH.data = null; SRCH.at = null; SRCH.turns = SRCH.turns.slice(0, -1); searchRender(); return; }
+      d = { ...d, idle: true };
+      if (cacheKey) { SRCH_CACHE.set(cacheKey, { ...d, pending: false }); if (SRCH_CACHE.size > 30) SRCH_CACHE.delete(SRCH_CACHE.keys().next().value); }
+    }
     SRCH.data = { ...d, pending: false };
     SRCH.shown = [...SRCH.shown, ...d.results.map((r) => `${r.mode}:${r.id}`)].slice(-120);
     searchRender();
   } catch {
     if (!alive()) return;
+    if (auto?.idle) { SRCH.data = null; SRCH.at = null; searchRender(); return; }
     if (SRCH.data?.pending) SRCH.data = { ...SRCH.data, pending: false, source: "local", note: "Couldn't reach the server for more." };
     else if (!SRCH.data) toast("Couldn't ask just now.", 3000);
     searchRender();

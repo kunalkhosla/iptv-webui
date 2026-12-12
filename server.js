@@ -10580,12 +10580,26 @@ const PERSON_FOLD_SCORE = 2.5;
 // (normalized, punctuation-insensitive); bounded result count. Designed
 // for HA / external clients that want to drive a search-as-you-type UI
 // without pulling the whole index. Works for live, movie, and series.
+// Description vs title (lib/search-intent.js, docs/DISCOVER.md): a description
+// also gets the AI picks and loses fuzzy word-prefix title matches.
+const searchIntent = require("./lib/search-intent");
+const intentTitles = searchIntent.titleIndex(function* () {
+  for (const m of ["movie", "series"]) for (const s of indexes[m].byId.values()) yield cleanPanelTitle(s.name || "") || s.name;
+}, () => `${indexes.movie.byId.size}:${indexes.series.byId.size}:${Math.floor(Date.now() / 600e3)}`);
+function personNamedIn(q) {
+  const idx = personIndexFor();
+  if (!idx) return false;
+  return personSearch.matchPeople(idx, q, { limit: 3 }).some((m) => m.strong || m.fullName);
+}
+const searchIsDescriptive = (q) => searchIntent.classify(q, { titles: intentTitles, personNamed: personNamedIn }).descriptive;
+
 app.get("/api/search/all", async (req, res, next) => {
   try {
   const q = String(unlabelTitle(req.query.q || "")).trim().toLowerCase();
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 60);
   const groupTitles = req.query.group === "1"; // docs/VARIANTS.md
-  if (!q) return res.json({ q, disk: [], movie: [], series: [], live: [], people: [], peopleFirst: false });
+  if (!q) return res.json({ q, disk: [], movie: [], series: [], live: [], people: [], peopleFirst: false, descriptive: false });
+  const descriptive = searchIsDescriptive(q);
 
   const userState = getProfileState(req.profileId);
   const activeProfile = profiles.profiles.find(p => p.id === req.profileId) || null;
@@ -10833,6 +10847,9 @@ app.get("/api/search/all", async (req, res, next) => {
         // stopped at the first limit*10 hits in index order, BEFORE ranking,
         // so the real title could be cut off.) Facet-only queries (no name
         // residual) keep every match so the popularity sort sees them all.
+        // A description ("courtroom drama") keeps whole-word title hits and the
+        // named person's titles; word prefixes and cast fragments are noise.
+        if (descriptive && nameLow && titleScore < 3 && titleScore !== PERSON_FOLD_SCORE) continue;
         if (nameLow && titleScore === 0) {
           if (castOnly >= limit * 10) continue;
           castOnly++;
@@ -10873,6 +10890,7 @@ app.get("/api/search/all", async (req, res, next) => {
       // contains the word ("The Sholay Girl"); a prefix beats a mid-title hit.
       const tj = normalizeForSearch(cleanPanelTitle(s.name || "") || s.name || "");
       const bonus = !rank ? 0 : (tj === normQ || dropLeadingArticle(tj) === normQ) ? 10 : tj.startsWith(normQ + " ") ? 5 : (" " + tj + " ").includes(" " + normQ + " ") ? 2 : 0;
+      if (descriptive && !folded && bonus < 2) continue;
       ranked.push({ s, rank: Math.max(rank + bonus, folded ? 4 : 0), dtKey: dedupKeyOf(s) });
     }
     // Same-titleKey candidates (dub variants of one show) tiebreak on
@@ -10991,6 +11009,8 @@ app.get("/api/search/all", async (req, res, next) => {
     // when this is set — gives the user a visual cue that the
     // results were broadened beyond plain title matching.
     genre: matchedGenre || parsed.genre || null,
+    // The words describe what to watch (not a title or a name): clients also ask for AI picks.
+    descriptive,
     // Echo back the parsed facets so the UI can render a chip strip
     // showing "Thriller · Hindi · 2024 · ajay devgan" and the user
     // immediately sees how their multi-token query was understood.
@@ -11037,6 +11057,7 @@ app.get("/api/search/:mode(live|movie|series|disk)", (req, res) => {
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 30, 1), 100);
   const ix = indexes[mode];
   if (!ix.ready || ix.byId.size === 0) return res.json({ q, results: [] });
+  const descriptive = !!q && (mode === "movie" || mode === "series") && searchIsDescriptive(q);
 
   const cats = loadCategoriesFromDiskSync(mode);
   const catName = new Map(cats.map((c) => [String(c.category_id), c.category_name]));
@@ -11079,6 +11100,7 @@ app.get("/api/search/:mode(live|movie|series|disk)", (req, res) => {
       vc = tmdbCache[`${mode}:${s.id}`]?.vote_count || 0;
     }
     if (!rank) continue;
+    if (descriptive && rank !== PERSON_FOLD_SCORE && rank < 3) continue;
     ranked.push({ s, rank, vc });
     if (!q && ranked.length >= limit) break;
   }
@@ -11169,7 +11191,7 @@ app.get("/api/search/:mode(live|movie|series|disk)", (req, res) => {
       });
     }
   }
-  res.json({ q, count: results.length, results });
+  res.json({ q, count: results.length, descriptive, results });
 });
 
 // Every playable copy of a title ("Watch in" picker on the detail screens):
@@ -17575,7 +17597,7 @@ require("./lib/discover-routes")(app, {
   express, ai, indexes, currentAccount, isOwnerAccount, tmdbCache, tmdbVersion: () => tmdbCacheVersion,
   getProfileState, findProfile, makeKidsBlocker, vodGateFor, vodCert, vodTile, makeVariantHider, startedIdsFor,
   effCert, cleanPanelTitle, suffixOf, LANG_TAG_TO_ISO, tasteProfiles, historyLib, trailerCache, trailerPrefetch,
-  trailerAllowKey, scheduleUserStateSave, makeJsonSaver, DATA_DIR, TMDB_IMG_BASE,
+  trailerAllowKey, scheduleUserStateSave, makeJsonSaver, DATA_DIR, TMDB_IMG_BASE, searchIsDescriptive,
   householdProfiles, watchOptions, watchViewer, viewing, viewingContext,
   pinLocked: (p) => isAdultProfile(p) && pinProfilesOf(p?.ownerUserId).length > 0,
 });

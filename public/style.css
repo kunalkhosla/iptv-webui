@@ -4092,14 +4092,16 @@ body.filter-open #scrim { opacity: 1; pointer-events: auto; }
 @media (max-width: 720px) { #search-ask { display: none; } #search-tools .ask-inline { display: inline-block; } }
 @media (max-width: 480px) { header { gap: 5px; padding: 0 8px; } header .header-spacer { display: none; } }
 #search-tools, #search-ai { padding: 0 20px; flex-shrink: 0; }
-/* A search scrolls as one page: instant results, then the picks right under them. */
+/* A search scrolls as one page: the AI picks first, the title matches under them. */
 #search-all-view.is-search #search-all-results { flex: 0 0 auto; overflow: visible; padding-bottom: 12px; }
 #search-all-view.is-search #search-all-results .empty { flex: 0 0 auto; padding: 14px 0; }
 /* While searching on a phone the field gets the header's room. */
 @media (max-width: 600px) { header:has(.search-wrap.focused, .search-wrap.has-value) :is(.profile-chip-wrap, .settings-wrap) { display: none; } }
 #search-tools { margin-bottom: 12px; }
 #search-tools > .x-chips { align-items: center; }
-#search-ai { padding-bottom: 32px; }
+#search-ai { padding-bottom: 12px; }
+#search-ai:empty { padding: 0; }
+#search-all-view.is-search #search-all-results { padding-bottom: 32px; }
 #search-tools[hidden], #search-ai[hidden], #search-all-results[hidden] { display: none; }
 .ask-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-top: 8px; font-size: 13px; }
 .ask-head h3 { margin: 0; }

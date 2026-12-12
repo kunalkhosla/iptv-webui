@@ -195,6 +195,29 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const asked = (await post("/api/ask", { turns: ["funny hindi movie"], auto: true, hits: 9 })).body;
   assert.equal(asked.skipped, false);
   await settle(`/api/ask/${asked.ask_id}`, (b) => b.pending === false);
+  // A pause in typing (`idle`) is answered only for a description, never for a title,
+  // a name, or merely few hits.
+  const m = calls().length;
+  for (const body of [
+    { turns: ["Harbor Watch"], auto: true, idle: true },
+    { turns: ["night ferry crossing"], auto: true, idle: true, hits: 0 },
+    { turns: ["tom hanks"], auto: true, idle: true },
+    { turns: ["thriller"], auto: true, idle: true },
+  ]) {
+    assert.equal((await post("/api/ask", body)).body.skipped, true, body.turns[0]);
+  }
+  assert.equal(calls().length, m, "an idle title never calls the model");
+  const idle = (await post("/api/ask", { turns: ["courtroom drama"], auto: true, idle: true })).body;
+  assert.equal(idle.skipped, false, "a description is answered on a pause");
+  await settle(`/api/ask/${idle.ask_id}`, (b) => b.pending === false);
+  // The search says so, and drops word-prefix title hits for it ("harborish" only shares "harb").
+  const desc = (await j("/api/search/all?q=" + encodeURIComponent("courtroom drama"))).body;
+  assert.equal(desc.descriptive, true);
+  const frag = (await j("/api/search/all?q=" + encodeURIComponent("harborish thriller"))).body;
+  assert.equal(frag.descriptive, true);
+  assert.ok(!frag.movie.some((t) => /Harbor Watch/.test(t.name)), "prefix-only hit dropped for a description");
+  assert.equal((await j("/api/search/all?q=" + encodeURIComponent("Harbor Watch"))).body.descriptive, false);
+  assert.equal((await j("/api/search/movie?q=" + encodeURIComponent("Harbor Watch"))).body.descriptive, false);
   // A new question starts over; a refinement keeps what came before.
   assert.deepEqual((await post("/api/ask", { turns: ["a drama", "tom hanks"] })).body.turns, ["tom hanks"]);
   assert.deepEqual((await post("/api/ask", { turns: ["a drama", "more recent"], auto: true, hits: 0 })).body.turns, ["a drama", "more recent"]);

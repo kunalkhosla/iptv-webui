@@ -22,8 +22,25 @@ Code: `lib/discover.js` (logic), `lib/discover-routes.js` (routes), `lib/ai.js`
   with picks when the words read like a request ("funny hindi movie",
   "something like Fauda", a question), or two or more words found fewer than 3
   things and no person.
+- **A description asks by itself.** Words that describe what to watch ("courtroom
+  drama", "feel good comedy", "movies like Inception", "heist") and are not a title
+  in the catalog or a person's name are answered after a pause in typing
+  (>= 800 ms, no Enter): the client sends `auto: true, idle: true`, the server
+  answers only a description (`lib/search-intent.js`) and skips everything else,
+  so a title or name never costs a model call. No quick matches are shown for it:
+  the title results are already on screen and a "Finding picks…" row stands in
+  until the AI picks land. Typing on cancels the request, the same words with the
+  same "watching with" are answered from a client cache, and a failure (no model,
+  quota, error) leaves the plain results with nothing said.
+- The same classifier drops the fuzzy matches from a description's title results
+  (`descriptive: true` on `/api/search/all` and `/api/search/{movie|series}`):
+  only whole-word title hits and the named person's titles stay, so "courtroom"
+  no longer finds "Courage Under Fire" through a shared prefix. Titles and names
+  are untouched. A title in the catalog (exact, or the whole phrase as whole
+  words) or a name the person search recognises always wins over the words.
 - **Ask** (and an example, or "Suggest something") always asks.
-- Picks show under the instant results, each with a reason. Follow-ups ("more
+- The AI picks lead the page and the title matches (Movies, Series, Not on Khouch
+  yet) follow, each pick with a reason. Follow-ups ("more
   recent", "in Hindi", or the chips) keep the context; any other new text starts
   over. The client sends every turn (the last 6); the server holds no
   conversation.
@@ -32,7 +49,7 @@ Code: `lib/discover.js` (logic), `lib/discover-routes.js` (routes), `lib/ai.js`
 | Route | |
 |---|---|
 | `GET /api/ask` | `{ available, ai, examples, profiles, active, languages, runtimes }` |
-| `POST /api/ask` `{ turns, shown, with?, max_runtime?, language?, auto?, hits?, people? }` | `{ skipped, turns, ask_id, pending, source: "local", results, understood, suggestions, note }` at once |
+| `POST /api/ask` `{ turns, shown, with?, max_runtime?, language?, auto?, idle?, hits?, people? }` | `{ skipped, turns, ask_id, pending, source: "local", results, understood, suggestions, note }` at once |
 | `GET /api/ask/{ask_id}` | `{ pending: true }`, then the same shape with `source: "ai"` |
 
 Results are tiles (`id, mode, name, poster, icon, year, us_cert, runtime,
@@ -75,7 +92,7 @@ people by words. With people chosen:
   re-orders. Another adult's likes are never given to the model when a child is
   asking or the account has a PIN.
 
-Code: `lib/discover.js` (when it is a request, refinements, names),
+Code: `lib/search-intent.js` (description or title), `lib/discover.js` (when it is a request, refinements, names),
 `lib/discover-routes.js`, `public/discover.js`.
 
 ## Swipe to teach

@@ -8167,6 +8167,8 @@ let searchTimer;
 el.search.addEventListener("input", () => {
   syncSearchClearVisibility();
   clearTimeout(searchTimer);
+  searchIdleCancel();
+  searchIdleSchedule(el.search.value.trim());
   searchTimer = setTimeout(() => {
     state.query = el.search.value.trim();
     if (state.playing && el.player.dataset.mode === "theater") setPlayerMode("mini");
