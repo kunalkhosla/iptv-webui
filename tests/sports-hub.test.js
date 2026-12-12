@@ -122,3 +122,23 @@ test("a followed soccer team still matches; a football follow matches NFL, not s
   assert.ok(r);
   assert.equal(m.matchProgramme(m.parseFollow("Liverpool football"), p("Liverpool v Arsenal", -0.5, 2.5, "Premier League"), "Sky Sports"), null);
 });
+
+test("review fixes: bare Football on any channel, Boxing Day, channel prefixes, migration qualifiers", () => {
+  // A bare "Football" on a channel with no sports word in its name still lists.
+  assert.equal(one("BBC One", "Live: Football: England v Wales"), "soccer");
+  assert.equal(one("TSN 1", "Live Football: Argonauts at Lions"), "football");
+  assert.equal(one("US| Big Ten Network", "Live: Football: Ohio State at Michigan"), "football");
+  assert.equal(one("MEX| Fox Sports", "Live Football: Chivas v America"), "soccer");
+  assert.equal(one("CBS Sports Golazo Network", "Live Football: Chelsea v Arsenal"), "soccer");
+  // Boxing Day is a date, not a sport.
+  assert.equal(one("Star Sports 1", "Live: Boxing Day Test: Australia v India"), "cricket");
+  assert.equal(one("UK| ITV", "Live: Boxing Day Special"), null);
+  assert.equal(one("Sky Sports Arena", "Live: The Masters Snooker: Final"), "other");
+  // UFC channel with no sport word in the title.
+  assert.equal(one("UFC Fight Pass", "Live: Main Card: Smith v Jones"), "combat");
+  // Migration leaves other codes alone and is idempotent.
+  const mig = (l) => m.migrateFollowSports(l).map((f) => f.label || f);
+  assert.deepEqual(mig(["Canadian football", "NFL football", "Gaelic football Dublin", "Arsenal football"]),
+    ["Canadian football", "NFL football", "Gaelic football Dublin", "Arsenal soccer"]);
+  assert.deepEqual(mig(mig(["Arsenal football"])), ["Arsenal soccer"]);
+});
