@@ -16,7 +16,7 @@ test("live and upcoming sport, grouped across channels, with a sport", () => {
   const ind = ev.find((e) => e.sport === "cricket");
   assert.equal(ind.live, true);
   assert.deepEqual(ind.guideIds.sort(), ["a", "b"]);
-  const liv = ev.find((e) => e.sport === "football");
+  const liv = ev.find((e) => e.sport === "soccer");
   assert.equal(liv.live, false);
   assert.equal(ev.length, 2);
 });
@@ -43,4 +43,82 @@ test("a keyword event without a pairing needs a live marker and 45 minutes", () 
 test("window: nothing that ended or starts beyond 48 hours", () => {
   const ev = m.findSportEvents({ now, channels: [ch("a", "Sports 1", [p("Live: India v Australia T20I", -6, 3), p("India v England T20I", 60, 4)])] });
   assert.equal(ev.length, 0);
+});
+
+// ── Soccer / Football (American) split: real-shaped titles and channels (sanitized).
+const one = (chan, title, desc = "", dur = 2.5) => {
+  const ev = m.findSportEvents({ now, channels: [ch("a", chan, [p(title, -0.5, dur, desc)])] });
+  return ev.length ? ev[0].sport : null;
+};
+
+test("soccer: league names, 'soccer', and a bare Football on UK / SA channels", () => {
+  assert.equal(one("Sky Sports Premier League HD", "Liverpool v Arsenal", "Premier League"), "soccer");
+  assert.equal(one("SUPERSPORTS LALIGA (FHD)", "LaLiga 26/27: Betis v Racing"), "soccer");
+  assert.equal(one("CRIC || STAR SPORTS 3", "Live: Manchester City vs. Chelsea-Premier League Soccer"), "soccer");
+  assert.equal(one("UK || SKY SPORTS MIX", "Live: Football: Leeds v Burnley"), "soccer");
+  assert.equal(one("beIN SPORTS 1", "Live Football: Galatasaray v Besiktas"), "soccer");
+  assert.equal(one("US| ESPN+", "MLS: Inter Miami v LAFC"), "soccer");
+  assert.equal(one("US| FOX SPORTS 1", "Live Football: Arsenal v Spurs", "Premier League"), "soccer");
+});
+
+test("football: NFL, NCAA, CFL and a bare Football on US / Canadian channels", () => {
+  assert.equal(one("TSN 1", "NFL Football", "Live"), "football");
+  assert.equal(one("UK || SKY SPORTS ACTION", "Live: NFL: Giants at Cowboys"), "football");
+  assert.equal(one("US| ESPN", "College Football: Ohio State at Michigan", "NCAA football"), "football");
+  assert.equal(one("TSN 1", "Live: Football Night in America"), "football");
+  assert.equal(one("US| NBC SPORTS", "Live: Sunday Night Football: Chiefs at Bills"), "football");
+  assert.equal(one("US| ESPN", "Live Football: Giants at Cowboys"), "football");
+  assert.equal(one("CA| TSN 2", "Live: CFL Football: Argonauts v Lions"), "football");
+  assert.equal(one("CA| SPORTSNET", "Live: Super Bowl LXI"), "football");
+  assert.equal(one("Fox Sports", "Live: American Football: Rams at 49ers"), "football");
+  // "American football" is not soccer even when a soccer word is near.
+  assert.equal([...m.sportsIn("american football nfl", "")].join(), "football");
+});
+
+test("football codes that are neither", () => {
+  assert.equal(one("Fox Sports", "Live: AFL: Collingwood v Carlton"), "other");
+  assert.equal(one("Sports 1", "Live: Gaelic Football: Dublin v Kerry"), "other");
+});
+
+test("basketball, baseball, tennis, racing, boxing / UFC", () => {
+  assert.equal(one("TSN 1", "Live: NBA Basketball"), "basketball");
+  assert.equal(one("US| ESPN 2", "Live: NCAA Basketball: Duke at UNC"), "basketball");
+  assert.equal(one("CA| SPORTSNET", "Live: MLB Baseball: Blue Jays at Yankees"), "baseball");
+  assert.equal(one("Sky Sports Tennis", "Live: Australian Open Day 3"), "tennis");
+  assert.equal(one("Sky Sports F1", "Live: Abu Dhabi Grand Prix: Race", "Formula 1"), "racing");
+  assert.equal(one("DAZN 1", "Live: Boxing: Usyk v Fury"), "combat");
+  assert.equal(one("US| ESPN", "Live: UFC 300: Main Card"), "combat");
+  // US Open golf is not tennis.
+  assert.equal(one("Sky Sports Golf", "Live: US Open Golf: Round 3"), "golf");
+});
+
+test("a documentary about a fight on a non-sports channel is not a live fight", () => {
+  assert.equal(one("Sky Documentaries FHD", "Bruno v Tyson", "The story of the boxing rivalry between Frank Bruno and Mike Tyson."), null);
+});
+
+test("Indian Premier League and Premier League Darts are not soccer", () => {
+  assert.equal(one("Star Sports 1", "Live: Indian Premier League: MI v CSK"), "cricket");
+  assert.equal(one("Sky Sports Darts", "Live: Premier League Darts: Night 4", "Darts", 3), "other");
+});
+
+test("sport order and groups: fixed list, Soccer before Football, Tennis after Baseball", () => {
+  assert.deepEqual(m.SPORT_GROUPS.map(([k]) => k).slice(0, 6), ["cricket", "soccer", "football", "basketball", "baseball", "tennis"]);
+  assert.equal(m.SPORT_GROUPS.find(([k]) => k === "soccer")[1], "Soccer");
+  assert.equal(m.SPORT_GROUPS.find(([k]) => k === "football")[1], "Football");
+});
+
+test("follows saved when football meant soccer are migrated; American football follows keep their word", () => {
+  assert.deepEqual(m.migrateFollowSports(["Arsenal football", { id: "x", label: "Football Premier" }, "NFL american football", "India cricket"]).map((f) => f.label || f),
+    ["Arsenal soccer", "soccer Premier", "NFL football", "India cricket"]);
+  const f = m.parseFollow("Liverpool soccer");
+  assert.equal(f.sport, "soccer");
+  assert.equal(m.parseFollow("Giants football").sport, "football");
+  assert.equal(m.parseFollow("NFL american football").sport, "football");
+});
+
+test("a followed soccer team still matches; a football follow matches NFL, not soccer", () => {
+  const soccer = m.parseFollow("Liverpool soccer");
+  const r = m.matchProgramme(soccer, p("Liverpool v Arsenal", -0.5, 2.5, "Premier League"), "Sky Sports");
+  assert.ok(r);
+  assert.equal(m.matchProgramme(m.parseFollow("Liverpool football"), p("Liverpool v Arsenal", -0.5, 2.5, "Premier League"), "Sky Sports"), null);
 });

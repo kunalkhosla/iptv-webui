@@ -17,7 +17,7 @@ Follows live in `userState.matchFollows` (server-owned). `available` is false of
 
 ## Matching (lib/match-alerts.js)
 
-- A trailing or leading sport word narrows a follow ("India cricket").
+- A trailing or leading sport word narrows a follow ("India cricket", "Arsenal soccer", "Giants football"). "Football" means American football; association football is "soccer" (see SPORTS_HUB.md).
 - Team follows need an "A v B" pairing (US sports also "at" / "@") with the team as a side, at least 75 minutes long.
 - Keyword follows (Formula 1, Wimbledon) need a live marker.
 - Replays, highlights, previews, magazine / retro shows and old years are skipped.

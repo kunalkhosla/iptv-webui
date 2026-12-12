@@ -2916,6 +2916,7 @@ function emptyUserState() {
     notifyMe: [],
     // Teams / keywords this profile follows for match alerts (lib/match-alerts.js).
     matchFollows: [],
+    matchFollowsV: 2,
     // Named watchlists and the play queue (lib/lists.js, docs/LISTS.md). Server-owned:
     // changed only through /api/lists and /api/queue, never by PUT /api/user-state.
     lists: [],
@@ -2963,7 +2964,9 @@ function normalizeUserState(d) {
     audioLangPrefs: audioTracksLib.normalizeAudioLangPrefs(d?.audioLangPrefs) || e.audioLangPrefs,
     seriesSeen: normalizeSeriesSeen(d?.seriesSeen),
     notifyMe: notifyMeLib.normalizeList(d?.notifyMe),
-    matchFollows: matchLib.normalizeFollows(d?.matchFollows),
+    // matchFollowsV 2: "football" meant soccer before the sports hub split Soccer / Football.
+    matchFollows: matchLib.normalizeFollows(d?.matchFollowsV === 2 ? d?.matchFollows : matchLib.migrateFollowSports(d?.matchFollows)),
+    matchFollowsV: 2,
     lists: listsLib.normalizeLists(d?.lists),
     queue: listsLib.normalizeQueue(d?.queue),
     playLog: historyLib.normalizeLog(d?.playLog),
@@ -7248,7 +7251,7 @@ app.get("/api/bootstrap", async (req, res, next) => {
         // categories-only refresh (?lite=1) and ignores userState.
         if (!req.query.lite) clearPendingListAdds(pid);
         // Server-owned internals stay home; the Notify-me list goes out in its public shape.
-        const { seriesSeen, notifyMe, matchFollows, lists, queue, playLog, watchedTomb, seriesDone, ...st } = getProfileState(pid);
+        const { seriesSeen, notifyMe, matchFollows, matchFollowsV, lists, queue, playLog, watchedTomb, seriesDone, ...st } = getProfileState(pid);
         return { ...st, notifyMe: (notifyMe || []).map(notifyMeLib.publicView) };
       })(),
       // Authoritative chip-filter and kids-cert configuration. Both
@@ -11695,10 +11698,10 @@ app.delete("/api/match-alerts/follows/:id", (req, res) => {
 });
 // ── Sports hub (docs/SPORTS_HUB.md) ─────────────────────────────────────────
 // Live now / starting soon / upcoming sport from the cached guide (no panel
-// traffic), grouped Cricket / Football / Other sports, plus the profile's
+// traffic), grouped by sport (Cricket, Soccer, Football, ...), plus the profile's
 // followed teams. Same tile shape as match alerts; a tile only opens (the
 // client plays on an explicit tap). Kid profiles see only channels they browse.
-const SPORT_GROUPS = [["cricket", "Cricket"], ["football", "Football"], ["other", "Other sports"]];
+const SPORT_GROUPS = matchLib.SPORT_GROUPS; // fixed order: Cricket, Soccer, Football, Basketball, Baseball, Tennis, ...
 const SPORTS_SOON_MS = 3 * 3600e3;
 function sportsEventsFor(now = Date.now()) {
   const g = matchGuide();
@@ -11722,7 +11725,7 @@ function sportsPayload(profileId) {
     if (ev.stop <= now) continue;
     const ch = matchChannelFor(guide, ev, profileId, gate);
     if (!ch) continue;
-    const grp = groups.get(ev.sport === "cricket" || ev.sport === "football" ? ev.sport : "other");
+    const grp = groups.get(groups.has(ev.sport) ? ev.sport : "other");
     const item = {
       key: `${ev.key}@${Math.floor(ev.start / 1000)}`,
       title: ev.name,
@@ -11738,7 +11741,8 @@ function sportsPayload(profileId) {
     const list = item.live ? grp.live : ev.start - now <= SPORTS_SOON_MS ? grp.soon : grp.upcoming;
     list.push({ item, count: ch.count });
   }
-  for (const grp of groups.values()) {
+  // Most live first, then the fixed order (the Map keeps it; sort is stable).
+  for (const grp of [...groups.values()].sort((a, b) => b.live.length - a.live.length)) {
     // Live: the most widely carried first; the rest soonest first.
     grp.live.sort((a, b) => b.count - a.count || a.item.start_ts - b.item.start_ts);
     const cut = (l, n) => l.slice(0, n).map((x) => x.item);

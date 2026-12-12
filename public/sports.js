@@ -45,7 +45,7 @@ function sportsHubButton() {
   b.onclick = () => openSportsHub();
   return b;
 }
-// "Live now: Cricket / Football / Other sports" above the TV Guide and at the top of Home.
+// "Live now: <sport>" rails (Cricket, Soccer, Football, ...) above the TV Guide and at the top of Home.
 function paintSportsStrips() {
   document.querySelectorAll(".sports-rail.auto").forEach((n) => n.remove());
   const rails = _sports?.rails || [];

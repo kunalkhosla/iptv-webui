@@ -1,6 +1,6 @@
 # Sports hub
 
-"Live now: Cricket / Football / Other sports" rows on Live and Home, and a Sports hub screen
+"Live now: Cricket / Soccer / Football / ..." rows on Live and Home, and a Sports hub screen
 (live now, starting soon, later, and the profile's followed teams). Built from the cached guide
 and the match-alert code: no extra panel traffic, nothing plays until the viewer taps.
 
@@ -18,7 +18,11 @@ and the match-alert code: no extra panel traffic, nothing plays until the viewer
 `item` is the match-alerts tile (`GET /api/match-alerts` `upcoming`) plus `sport`:
 `{ key, title, start_ts, stop_ts, live, stream_id, channel, icon, channel_count, sport }`.
 
-- `sections` are Cricket, Football, Other sports (everything else), empty ones left out. `live`: on air now,
+- `sections` follow a fixed list: Cricket, Soccer (association football), Football (American), Basketball,
+  Baseball, Tennis, Rugby, Racing, Golf, Hockey, Boxing / UFC, Other sports (kabaddi, badminton, AFL and any
+  sports-channel pairing); empty ones left out. They are ordered by live count, then that fixed order (`rails` too).
+  `sport` keys: `cricket soccer football basketball baseball tennis rugby racing golf hockey combat other`.
+  `live`: on air now,
   most widely carried first; `soon`: starts within 3 hours; `upcoming`: the next 48 hours. 12 per list.
 - `rails`: one per section that has something live now, 10 tiles each. The Live tab shows them above the
   guide, Home above its rails; the Sports hub button sits on the first one.
@@ -46,3 +50,17 @@ never adult-named ones (`kidLiveOk`). `canRecord` is false for them.
 ## Clients
 
 Web: `public/sports.js`. TV and phone/tablet: see the companion repo's CLAUDE.md ("Sports hub").
+
+## Soccer vs Football
+
+`lib/match-alerts.js` `sportsIn`: "football" alone is ambiguous (UK / SA / Indian guides mean soccer). League and
+cue words decide first: Premier League, LaLiga, Serie A, UEFA, MLS, EFL, ISL ... -> `soccer`; NFL, NCAA / college football,
+CFL, Super Bowl, "(Monday|Thursday|Sunday) Night Football", Football Night in America, RedZone, bowl games -> `football`.
+A bare "Football" with neither falls back to the channel: US / Canadian sports networks (ESPN, FS1, CBS, NBC, TSN,
+Sportsnet, `US|` / `CA|` prefixes) -> `football`, everything else (and any UK / SA / bein / DAZN / Sony channel) -> `soccer`.
+AFL / Gaelic football are `other`. Boxing / racing named only in a programme's description on a non-sports channel
+(documentaries) is not an event.
+
+Follows are free text with an optional sport word ("Arsenal soccer", "Giants football"). Profile state carries
+`matchFollowsV: 2`; profiles loaded without it have their saved "football" follows rewritten to "soccer" once
+(`migrateFollowSports`), and "american football" to "football".
