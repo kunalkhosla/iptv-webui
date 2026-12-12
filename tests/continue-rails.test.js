@@ -79,3 +79,8 @@ test("markPointerFinished: done, not up-next, newer when (stale snapshots lose t
   const le = markPointerFinished({ episode_id: "5", auto: true, when: 1 }, 77);
   assert.deepEqual(le, { episode_id: "5", auto: false, done: true, when: 77 });
 });
+
+test("markPointerFinished: an already-done pointer is not re-stamped", () => {
+  const le = markPointerFinished({ episode_id: "5", done: true, when: 10 }, 99);
+  assert.equal(le.when, 10);
+});
