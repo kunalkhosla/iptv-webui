@@ -53,3 +53,29 @@ test("direct-play finished (d>0, p>=95%) and p<30 are not Continue", () => {
   assert.deepEqual(r.continueIds, [42]);
   assert.deepEqual(r.historyIds.sort(), [40, 41]);
 });
+
+const { markPointerFinished, pointAtEpisode } = require("../lib/continue-rails");
+
+test("pointAtEpisode: a different episode moves the pointer, clears auto/done, stamps when", () => {
+  const le = { 7: { episode_id: "60", season: 1, episode_num: 6, auto: true, when: 5, done: true, playedAt: 9 } };
+  const n = pointAtEpisode(le, 7, 20, { season: 1, episode_num: 2 }, 1000);
+  assert.deepEqual(le[7], { playedAt: 9, episode_id: "20", auto: false, when: 1000, season: 1, episode_num: 2 });
+  assert.equal(n, le[7]);
+});
+
+test("pointAtEpisode: replaying the pointer's episode keeps the up-next flag and drops done", () => {
+  const le = { 7: { episode_id: "60", season: 1, episode_num: 6, auto: true, when: 5, done: true } };
+  pointAtEpisode(le, 7, 60, {}, 2000);
+  assert.deepEqual(le[7], { episode_id: "60", season: 1, episode_num: 6, auto: true, when: 2000 });
+});
+
+test("pointAtEpisode: creates a pointer for a never-played series", () => {
+  const le = {};
+  pointAtEpisode(le, "9", "11", {}, 3);
+  assert.deepEqual(le["9"], { episode_id: "11", auto: false, when: 3 });
+});
+
+test("markPointerFinished: done, not up-next, newer when (stale snapshots lose the merge)", () => {
+  const le = markPointerFinished({ episode_id: "5", auto: true, when: 1 }, 77);
+  assert.deepEqual(le, { episode_id: "5", auto: false, done: true, when: 77 });
+});

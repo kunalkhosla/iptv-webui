@@ -31,9 +31,24 @@ household view and stays separate.
 | `PUT /api/history/pause {paused}` | While paused, `play-event`, `progress` and the `recents` / `watched` / `lastEpisode` parts of `PUT /api/user-state` are ignored for the profile |
 | `POST /api/history/watched {mode, id, watched, episodeId?, season?}` | movie: mark; series: `episodeId` = one episode, `season` = a season, neither = the whole series. Marking moves the "up next" pointer past what is watched. Unwatching a whole series equals `DELETE`. 503 `info_unavailable` when a season / series needs episode ids the panel will not give |
 | `POST /api/history/hide {mode, id, hidden}` | "Not interested": off every Home rail, the hero, For You picks and the Search AI picks. Search and detail pages still show it |
-| `POST /api/play-event/:mode/:id {seriesId?, season?, episode?}` | Optional body names the episode's series (else the series pointer does) |
+| `POST /api/play-event/:mode/:id {seriesId?, season?, episode?}` | Optional body names the episode's series (else the series pointer does). A series play also moves that series' `lastEpisode` pointer to the episode (see below) |
 
 Marked-watched titles, finished series and hidden titles are excluded from For You picks.
+
+## Series continue pointer (`lastEpisode`)
+
+Per series the profile has one pointer `{episode_id, season?, episode_num?, auto, when, done?, playedAt?}`:
+"the episode played last". Clients derive the series page's primary action, default season / focused
+episode and the queue's play target from it plus the saved positions (`progress[series:<ep>].t`),
+newest timestamp wins, so an older unfinished episode never beats a later one.
+
+- `POST /api/play-event/series/:ep` moves the pointer to `:ep` (`when` = now, `auto` kept only when it is
+  the same episode, `done` cleared; season / number / title from the cached series info). Without it a TV
+  pointer (which carries no `when`) lost every `PUT /api/user-state` merge to a server-stamped one.
+- Finishing an episode (`/api/progress`, >= 95% or within 30 s of the end) advances the pointer to the next
+  episode (`auto: true`). When there is nothing to advance to (last episode, or the series info is not
+  cached) the pointer gets `done: true` + a fresh `when`; clients read it as "move on", not "play again".
+- Client finished threshold is 90% (`WATCHED_FRACTION`), server deletes the position at 95%.
 
 ## Because you watched
 

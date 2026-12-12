@@ -7574,7 +7574,7 @@ const CHIP_KINDS = {
 // filtering is uniform across rails, search, index, and per-mode
 // streams.
 const { KIDS_CERT_TIERS, makeKidsBlocker } = require("./lib/kids-filter");
-const { selectContinueAndHistory, hasPosition, clearAutoPointer, autoPointerLive } = require("./lib/continue-rails");
+const { selectContinueAndHistory, hasPosition, clearAutoPointer, markPointerFinished, pointAtEpisode, autoPointerLive } = require("./lib/continue-rails");
 
 // "<genre> | <lang>: <name>" is a common alternate convention where
 // the word BEFORE the pipe is the genre hint ("News | Ar: Al Jazeera",
@@ -9907,6 +9907,12 @@ app.post("/api/play-event/:mode(live|movie|series|disk)/:id", express.json(), (r
     historyLib.logPlay(userState, { mode, id, sid, season: b.season, episode: b.episode });
     historyLib.clearTombstones(userState, mode, id);
     if (sid != null) { delete userState.seriesDone[String(sid)]; historyLib.clearRecentTomb(userState, "series", sid); }
+    // The pointer is "the episode played last", whichever client wrote it: TV
+    // pointers carry no `when`, so a server-stamped one (an auto-advance) would
+    // otherwise win every PUT merge and pin the page to a stale episode.
+    if (mode === "series" && sid != null && /^\d{1,12}$/.test(String(sid))) {
+      try { pointAtEpisode(userState.lastEpisode ||= {}, sid, id, seriesEpisodeMeta(sid, id, b)); } catch (e) { console.warn(`[play-event] pointer: ${e.message}`); }
+    }
     historyLib.clearRecentTomb(userState, mode, id);
     scheduleUserStateSave();
   }
@@ -10182,6 +10188,26 @@ app.post("/api/progress/:mode(movie|series|disk)/:id", express.json(), (req, res
   res.json({ ok: true });
 });
 
+// season / number / title / container of an episode from the cached series info (never the panel).
+function seriesEpisodeMeta(sid, epId, body = {}) {
+  const meta = {};
+  const info = cachedSeriesInfo(currentAccount(), sid);
+  const seasons = info?.episodes && typeof info.episodes === "object" ? info.episodes : null;
+  for (const [sn, eps] of Object.entries(seasons || {})) {
+    const e = (Array.isArray(eps) ? eps : []).find((x) => String(x.id) === String(epId));
+    if (!e) continue;
+    meta.season = Number(e.season ?? sn);
+    meta.episode_num = Number(e.episode_num) || null;
+    meta.title = e.title || null;
+    if (e.container_extension) meta.container = String(e.container_extension).toLowerCase();
+    break;
+  }
+  const n = (v) => (Number.isFinite(Number(v)) && v != null && v !== "" ? Number(v) : null);
+  if (meta.season == null && n(body.season) != null) meta.season = n(body.season);
+  if (meta.episode_num == null && n(body.episode) != null) meta.episode_num = n(body.episode);
+  return meta;
+}
+
 function advanceToNextEpisode(userState, finishedEpisodeId) {
   const epId = String(finishedEpisodeId);
   const entry = Object.entries(userState.lastEpisode || {}).find(([, le]) => String(le?.episode_id) === epId);
@@ -10192,19 +10218,20 @@ function advanceToNextEpisode(userState, finishedEpisodeId) {
   const hit = cache.get(infoKey(String(seriesId))) || cache.get(infoKey(parseInt(seriesId, 10)));
   const info = hit && Date.now() - hit.t < TTL_MS ? hit.v : null;
   const seasons = info?.episodes && typeof info.episodes === "object" ? info.episodes : null;
-  if (!seasons) { clearAutoPointer(le); return; }
+  if (!seasons) { markPointerFinished(le); return; }
   const all = Object.entries(seasons)
     .flatMap(([sn, eps]) => (Array.isArray(eps) ? eps : []).map((e) => ({ ...e, season: Number(e.season ?? sn) })))
     .sort((a, b) => a.season - b.season || (Number(a.episode_num) || 0) - (Number(b.episode_num) || 0));
   const at = all.findIndex((e) => String(e.id) === epId);
   const next = at >= 0 ? all[at + 1] : null;
-  if (!next || !/^\d{1,12}$/.test(String(next.id))) { clearAutoPointer(le); return; } // last episode: series is done
+  if (!next || !/^\d{1,12}$/.test(String(next.id))) { markPointerFinished(le); return; } // last episode: series is done
   userState.lastEpisode[seriesId] = {
     ...le,
     episode_id: String(next.id), season: next.season, episode_num: Number(next.episode_num) || null,
     title: next.title || null, container: String(next.container_extension || le.container || "mp4").toLowerCase(),
     when: Date.now(), auto: true,
   };
+  delete userState.lastEpisode[seriesId].done;
   const sid = parseInt(seriesId, 10);
   if (Number.isFinite(sid)) {
     userState.recents ||= {};
