@@ -45,4 +45,7 @@ test("a name with a genre, and a title being typed, stay plain", () => {
   assert.ok(!c("horror sto"));
   assert.ok(!c("the heist night"));
   assert.ok(c("comedy about a heist"));
+  const z = si.titleIndex(() => ["Zombieland", "Heist Night"], () => "z");
+  assert.ok(!si.classify("zombie", { titles: z }).descriptive);
+  assert.ok(si.classify("heist", { titles: z }).descriptive);
 });

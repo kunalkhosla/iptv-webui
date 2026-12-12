@@ -228,7 +228,8 @@ const IDLE_ASK_MS = 800;
 const SRCH_CACHE = new Map(); // normalized query + watching -> final answer, or "skip"
 function searchIdleCancel() {
   clearTimeout(SRCH.idleTimer);
-  if (SRCH.data?.idle && SRCH.data.pending) { SRCH.seq++; SRCH.data = null; SRCH.at = null; SRCH.turns = SRCH.turns.slice(0, -1); searchRender(); }
+  if (SRCH.idleSeq === SRCH.seq) {
+    SRCH.idleSeq = null; SRCH.seq++; SRCH.data = null; SRCH.at = null; SRCH.turns = SRCH.turns.slice(0, -1); searchRender(); }
 }
 function searchIdleSchedule(q) {
   clearTimeout(SRCH.idleTimer);
@@ -248,13 +249,14 @@ async function searchIdleAsk(q) {
     searchRender();
     return;
   }
-  await searchAsk(q, SRCH.turns[SRCH.turns.length - 1] === q ? SRCH.turns : [...SRCH.turns, q], { auto: true, idle: true }, key);
+  await searchAsk(q, [q], { auto: true, idle: true }, key);
 }
 
 async function searchAsk(at, turns, auto, cacheKey) {
   const seq = ++SRCH.seq;
   const alive = () => seq === SRCH.seq;
   SRCH.at = at;
+  SRCH.idleSeq = auto?.idle ? seq : null;
   // Until the server says whether this is a question at all, show nothing new.
   SRCH.data = auto ? null : { pending: true, turns, results: SRCH.data?.results || [], suggestions: [] };
   searchRender();
@@ -265,7 +267,8 @@ async function searchAsk(at, turns, auto, cacheKey) {
     if (!alive()) return;
     if (cacheKey && d.skipped && !d.retry) SRCH_CACHE.set(cacheKey, "skip");
     // An idle ask shows no quick matches: the spinner row, then the picks.
-    if (auto?.idle && !d.skipped) d = { ...d, idle: true, results: [], note: null, pending: true };
+    if (auto?.idle && !d.skipped) d = d.pending ? { ...d, idle: true, results: [], note: null } : { ...d, idle: true };
+    if (d.skipped && d.retry) SRCH.at = null;
     SRCH.data = d;
     if (!d.skipped) SRCH.turns = d.turns;
     searchRender();
