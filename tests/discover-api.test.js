@@ -32,6 +32,10 @@ const tmdb = Object.fromEntries(FILMS.map(([id, name, genre, cert, lang, runtime
   checked_at: Date.now(), fetched_at: Date.now(),
 }]));
 
+// Real shape: a copy in a "HINDI DUBBED" category with no language tag in its name.
+const LOOSE = 109;
+movies.push({ stream_id: LOOSE, name: "Orchard Road (2017)", category_id: "26", container_extension: "mkv", year: "2017", stream_icon: `https://img.invalid/${LOOSE}.jpg` });
+tmdb[`movie:${LOOSE}`] = { ...tmdb["movie:107"] };
 tmdb[`movie:${DUB}`] = { ...tmdb["movie:100"] };
 
 const freePort = () => new Promise((resolve) => {
@@ -44,7 +48,7 @@ test("discover API", { timeout: 120_000 }, async (t) => {
     const a = u.searchParams.get("action");
     assert.ok(u.pathname.startsWith("/player_api.php") || u.pathname === "/xmltv.php", `provider media was opened: ${u.pathname}`);
     const body = !a ? { user_info: { auth: 1, status: "Active" }, server_info: {} }
-      : a === "get_vod_categories" ? [{ category_id: "10", category_name: "EN | Movies" }]
+      : a === "get_vod_categories" ? [{ category_id: "10", category_name: "EN | Movies" }, { category_id: "26", category_name: "ENGLISH | HINDI DUBBED" }]
       : a === "get_vod_streams" ? movies : [];
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify(body));
@@ -229,6 +233,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   assert.match(hiDone.understood, /Hindi/);
   const hiPrompt = calls().filter((c) => c.kind === "ask").pop().user;
   assert.match(hiPrompt, /Required language: Hindi/);
+  assert.ok(!hiDone.results.some((r) => r.id === LOOSE || r.id === 107), "an untagged dual-audio copy is not Hindi");
   const hiLines = hiPrompt.split("Candidates")[1];
   assert.ok(!/Orchard Road|The Long Siege|Little Rockets|Cellar Door/.test(hiLines), "no English-only filler in the pool");
   const stranger = (await post("/api/ask", { turns: ["a drama"], with: ["nobody"] })).body;
