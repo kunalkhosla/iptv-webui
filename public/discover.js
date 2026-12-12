@@ -265,6 +265,7 @@ async function searchAsk(at, turns, auto, cacheKey) {
       turns: turns.slice(-6), shown: SRCH.shown, with: [...SRCH.with], max_runtime: SRCH.runtime, language: SRCH.language, ...auto,
     });
     if (!alive()) return;
+    if (auto?.idle && d.skipped) SRCH.idleSeq = null;
     if (cacheKey && d.skipped && !d.retry) SRCH_CACHE.set(cacheKey, "skip");
     // An idle ask shows no quick matches: the spinner row, then the picks.
     if (auto?.idle && !d.skipped) d = d.pending ? { ...d, idle: true, results: [], note: null } : { ...d, idle: true };
@@ -282,6 +283,7 @@ async function searchAsk(at, turns, auto, cacheKey) {
     }
     if (!alive()) return;
     if (auto?.idle) {
+      SRCH.idleSeq = null;
       // The model did not answer: plain results, silently.
       if (d.source !== "ai" || !d.results.length) { SRCH.data = null; SRCH.at = null; SRCH.turns = SRCH.turns.slice(0, -1); searchRender(); return; }
       d = { ...d, idle: true };
@@ -292,7 +294,7 @@ async function searchAsk(at, turns, auto, cacheKey) {
     searchRender();
   } catch {
     if (!alive()) return;
-    if (auto?.idle) { SRCH.data = null; SRCH.at = null; searchRender(); return; }
+    if (auto?.idle) { SRCH.idleSeq = null; SRCH.data = null; SRCH.at = null; searchRender(); return; }
     if (SRCH.data?.pending) SRCH.data = { ...SRCH.data, pending: false, source: "local", note: "Couldn't reach the server for more." };
     else if (!SRCH.data) toast("Couldn't ask just now.", 3000);
     searchRender();
