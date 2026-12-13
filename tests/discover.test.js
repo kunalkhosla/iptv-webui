@@ -222,3 +222,8 @@ test("worth: nothing close means an empty shortlist, and it is capped", () => {
 test("worth: cache version bumped so old anchored notes regenerate", () => {
   assert.ok(d.WORTH_VERSION >= 3);
 });
+
+test("worth: a language match alone does not qualify a liked title", () => {
+  const comedy = d.likedShortlist(likedFix, { mode: "series", genres: ["Comedy", "Family"], language: "hi", keywords: [] });
+  assert.ok(!comedy.includes("Paatal Lok"));
+});
