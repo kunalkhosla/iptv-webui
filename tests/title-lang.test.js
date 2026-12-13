@@ -8,13 +8,14 @@ const languageKeys = ["english", "hindi", "tamil", "bengali", "urdu"];
 const aliases = { bengali: ["bangla"] };
 // Panel names whose catalog (TMDB) title itself carries the language word.
 const realTitle = new Map([["Bhooth Bangla (2026)", "bhooth bangla"], ["Bhooth Bangla (2026)(4K)", "bhooth bangla"], ["Bhooth Bangla (2026) (Hindi)", "bhooth bangla"],
-  ["Krantijyoti Marathi Madhyam (2026) (Bangla)", "krantijyoti vidyalay tamil madhyam"]]);
+  ["Bhooth Bangla (Bangla)", "bhooth bangla"], ["Krantijyoti Marathi Madhyam (2026) (Bangla)", "krantijyoti vidyalay tamil madhyam"]]);
 const guard = (keys) => makeTitleLangFilter(new Set(keys), { languageKeys, aliases, wordInRealTitle: (n, w) => (realTitle.get(n) || "").split(" ").includes(w) });
 
 test("a language word in the real title does not hide the title", () => {
   const g = guard(["english", "hindi", "urdu"]);
   for (const n of [...realTitle.keys()].slice(0, 3)) assert.ok(g(n), n);
   // Only that very word is exempt: the title carries tamil, the name says bangla.
+  assert.ok(!g("Bhooth Bangla (Bangla)"));
   assert.ok(!g("Krantijyoti Marathi Madhyam (2026) (Bangla)"));
 });
 

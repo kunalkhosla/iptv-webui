@@ -7474,10 +7474,12 @@ function makeTitleLangFilter(onboardedKeys) {
 // film, not a Bengali dub) must not hide it from profiles without that language:
 // the catalog's own (TMDB) title carries that very word. Looked up by panel
 // name; rebuilt per catalog generation, only when a guard first hits a language word.
-let tmdbTitleByName = null;
+const tmdbTitleMaps = new WeakMap(); // per-account movie index (byId) -> { key, byName }
 function titleIsLanguageWord(name, word) {
-  const key = `${catalogGen}:${indexes.movie.byId.size}:${indexes.series.byId.size}`;
-  if (!tmdbTitleByName || tmdbTitleByName.key !== key) {
+  const movies = indexes.movie.byId;
+  const key = `${catalogGen}:${movies.size}:${indexes.series.byId.size}`;
+  let m = tmdbTitleMaps.get(movies);
+  if (!m || m.key !== key) {
     const byName = new Map();
     for (const mode of ["movie", "series"]) {
       for (const s of indexes[mode].byId.values()) {
@@ -7485,9 +7487,10 @@ function titleIsLanguageWord(name, word) {
         if (tt) byName.set(s.name, String(tt).toLowerCase());
       }
     }
-    tmdbTitleByName = { key, byName };
+    m = { key, byName };
+    tmdbTitleMaps.set(movies, m);
   }
-  const tt = tmdbTitleByName.byName.get(name);
+  const tt = m.byName.get(name);
   return !!tt && new RegExp(`\\b${word}\\b`).test(tt);
 }
 
