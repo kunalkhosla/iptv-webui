@@ -191,3 +191,34 @@ test("worth it: the note is never cut mid-sentence", () => {
   assert.equal(d.wholeSentences("Good. Think Ocean's No. 1 crew and more", 30), "Good.");
   assert.equal(d.shapeVerdict({ why: "Fine.", themes: "war, ".repeat(80) }), null, "a warning is never trimmed");
 });
+
+// ── Worth it?: the personal line must not anchor on one liked title ─────────
+
+const likedFix = [
+  { title: "Paatal Lok", mode: "series", genres: ["Crime", "Drama", "Thriller"], language: "hi", keywords: ["police", "journalist"] },
+  { title: "Black Friday", mode: "film", genres: ["Crime", "Drama"], language: "hi", keywords: ["bombing", "police"] },
+  { title: "The Office", mode: "series", genres: ["Comedy"], language: "en", keywords: ["office"] },
+  { title: "Inception", mode: "film", genres: ["Science Fiction", "Action"], language: "en", keywords: ["dream"] },
+];
+
+test("worth: shortlist is relevance-ranked, not the global top", () => {
+  const sf = d.likedShortlist(likedFix, { mode: "film", genres: ["Science Fiction", "Action"], language: "en", keywords: ["dream"] });
+  assert.equal(sf[0], "Inception");
+  assert.ok(!sf.includes("Paatal Lok"));
+  const sitcom = d.likedShortlist(likedFix, { mode: "series", genres: ["Comedy"], language: "en", keywords: [] });
+  assert.deepEqual(sitcom, ["The Office"]);
+  const crime = d.likedShortlist(likedFix, { mode: "film", genres: ["Crime", "Drama"], language: "hi", keywords: ["police"] });
+  assert.equal(crime[0], "Black Friday");
+  assert.ok(crime.includes("Paatal Lok"));
+});
+
+test("worth: nothing close means an empty shortlist, and it is capped", () => {
+  assert.deepEqual(d.likedShortlist(likedFix, { mode: "film", genres: ["Animation", "Family"], language: "fr", keywords: [] }), []);
+  assert.deepEqual(d.likedShortlist([], { genres: ["Crime"] }), []);
+  const many = Array.from({ length: 12 }, (_, i) => ({ title: `T${i}`, mode: "film", genres: ["Crime"], language: "hi" }));
+  assert.equal(d.likedShortlist(many, { mode: "film", genres: ["Crime"], language: "hi" }).length, 4);
+});
+
+test("worth: cache version bumped so old anchored notes regenerate", () => {
+  assert.ok(d.WORTH_VERSION >= 3);
+});
