@@ -6249,6 +6249,7 @@ const profileBypass = (p) => PROFILE_GATED_BYPASS.has(p) || PROFILE_BYPASS_RE.te
 // unlock cookie, whatever way the request names it; an adult profile without
 // its own PIN opens with any other adult's.
 const profileLockLib = require("./lib/profile-lock");
+const titleLang = require("./lib/title-lang");
 const { kidAgeFromProfile } = require("./lib/kids-filter");
 const UNLOCK_COOKIE = "khouch_unlock";
 const profileLockFile = path.join(DATA_DIR, "profile-lock.json");
@@ -7464,20 +7465,30 @@ const LANGUAGE_TITLE_ALIASES = {
 // word the user hasn't opted into. Used by /api/home, /api/streams, and
 // /api/index so the title-language guard is consistently applied to all clients.
 function makeTitleLangFilter(onboardedKeys) {
-  if (!onboardedKeys || onboardedKeys.size === 0) return () => true;
-  // Pre-build one regex per unselected language (key + aliases).
-  const patterns = [];
-  for (const lang of LANGUAGE_GROUP_KEYS) {
-    if (onboardedKeys.has(lang)) continue;
-    const words = [lang, ...(LANGUAGE_TITLE_ALIASES[lang] || [])];
-    patterns.push(new RegExp(`\\b(${words.join("|")})\\b`, "i"));
+  return titleLang.makeTitleLangFilter(onboardedKeys, {
+    languageKeys: LANGUAGE_GROUP_KEYS, aliases: LANGUAGE_TITLE_ALIASES, wordInRealTitle: titleIsLanguageWord,
+  });
+}
+
+// A language word that is part of the real title ("Bhooth Bangla" is a Hindi
+// film, not a Bengali dub) must not hide it from profiles without that language:
+// the catalog's own (TMDB) title carries that very word. Looked up by panel
+// name; rebuilt per catalog generation, only when a guard first hits a language word.
+let tmdbTitleByName = null;
+function titleIsLanguageWord(name, word) {
+  const key = `${catalogGen}:${indexes.movie.byId.size}:${indexes.series.byId.size}`;
+  if (!tmdbTitleByName || tmdbTitleByName.key !== key) {
+    const byName = new Map();
+    for (const mode of ["movie", "series"]) {
+      for (const s of indexes[mode].byId.values()) {
+        const tt = tmdbCache[`${mode}:${s.id}`]?.tmdb_title;
+        if (tt) byName.set(s.name, String(tt).toLowerCase());
+      }
+    }
+    tmdbTitleByName = { key, byName };
   }
-  if (!patterns.length) return () => true;
-  return (name) => {
-    if (!name) return true;
-    for (const re of patterns) if (re.test(name)) return false;
-    return true;
-  };
+  const tt = tmdbTitleByName.byName.get(name);
+  return !!tt && new RegExp(`\\b${word}\\b`).test(tt);
 }
 
 // Region → default language fallback. Panels routinely file content
