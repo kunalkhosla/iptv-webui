@@ -4167,3 +4167,14 @@ body.filter-open #scrim { opacity: 1; pointer-events: auto; }
 .reel-name { font-family: var(--font-display); font-size: 32px; line-height: 1.05; color: #fff; }
 .reel-meta { font-size: 13px; color: #c9c5bd; margin-top: 2px; }
 .reel-actions { display: flex; flex-wrap: wrap; gap: 10px; padding: 12px 20px 18px; }
+
+/* Khouch Wrapped (public/wrapped.js) */
+.x-wrapped { width: min(640px, 100%); }
+.x-wrapped .wr-year { font-family: "Bebas Neue", sans-serif; letter-spacing: .12em; color: #e8a33d; font-size: 20px; }
+.x-wrapped .wr-big { font-family: "Bebas Neue", sans-serif; font-size: 72px; line-height: 1; margin: 4px 0 8px; }
+.x-wrapped .wr-line { margin: 6px 0; color: #e9dfcb; }
+.x-wrapped .wr-h { margin: 16px 0 6px; font-size: 14px; letter-spacing: .1em; text-transform: uppercase; color: #e8a33d; }
+.x-wrapped .wr-label { margin: 6px 0; font-weight: 700; }
+.x-wrapped .wr-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.x-wrapped .wr-list li { display: flex; align-items: center; gap: 10px; }
+.x-wrapped .wr-list img { width: 36px; height: 54px; object-fit: cover; border-radius: 4px; }
