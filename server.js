@@ -9923,7 +9923,7 @@ app.post("/api/play-event/:mode(live|movie|series|disk)/:id", express.json(), (r
     const b = req.body || {};
     const sid = mode === "series" ? (b.seriesId ?? historyLib.episodeToSeries(userState).get(String(id)) ?? null) : null;
     historyLib.logPlay(userState, { mode, id, sid, season: b.season, episode: b.episode });
-    wrappedLib.recordPlay(userState, { mode, id, year: wrappedLib.zoner(viewing.tz)(Date.now()).y });
+    wrappedLib.recordPlay(userState, { mode, id, year: wrappedZone(Date.now()).y });
     historyLib.clearTombstones(userState, mode, id);
     if (sid != null) { delete userState.seriesDone[String(sid)]; historyLib.clearRecentTomb(userState, "series", sid); }
     // The pointer is "the episode played last", whichever client wrote it: TV
@@ -9975,10 +9975,10 @@ function wrappedAnalysis(actx, profile, year) {
   return wrappedLib.analyze(getProfileState(profile.id), {
     year, tz: viewing.tz, zone: wrappedZone, resolve: wrappedResolver(actx),
     lastPlayed: getLastPlayedFor(actx),
-    kidBlocked: profile.kidsBirthYear ? (cert) => blocker({ us_cert: cert }) : null,
+    kidBlocked: wrKid(profile) ? (cert) => blocker({ us_cert: cert }) : null,
   });
 }
-const wrKid = (p) => !!p?.kidsBirthYear;
+const wrKid = (p) => !!p && require("./lib/kids-filter").kidAgeFromProfile(p) !== null;
 function wrappedCached(key, build) {
   const hit = wrappedCache.get(key);
   if (hit && Date.now() - hit.at < WRAPPED_TTL_MS) return hit.body;
@@ -9994,7 +9994,7 @@ app.get("/api/wrapped", (req, res) => {
   const y = wrappedYear(req);
   if (y.error) return res.status(400).json({ error: y.error });
   const actx = currentAccount();
-  const body = wrappedCached(`p|${profile.id}|${y.year}`, () => ({
+  const body = wrappedCached(`p|${profile.id}|${wrKid(profile) ? "k" : "a"}|${y.year}`, () => ({
     ...wrappedLib.profileView(wrappedAnalysis(actx, profile, y.year), { kid: wrKid(profile), nick: profile.nick }),
     window: y.win,
   }));
@@ -10008,9 +10008,11 @@ app.get("/api/wrapped/family", (req, res) => {
   const y = wrappedYear(req);
   if (y.error) return res.status(400).json({ error: y.error });
   const actx = currentAccount();
-  const body = wrappedCached(`f|${profile.ownerUserId}|${y.year}`, () => {
-    const members = profiles.profiles.filter((p) => p.ownerUserId === profile.ownerUserId);
-    const entries = members.map((p) => ({ nick: p.nick, kid: wrKid(p), a: wrappedAnalysis(actx, p, y.year) }));
+  // A PIN-locked adult is part of the recap only for a caller who has the parent unlock.
+  const members = profiles.profiles.filter((p) => p.ownerUserId === profile.ownerUserId && (!needsPin(p) || req.parentUnlocked));
+  const sig = members.map((p) => `${p.id}${wrKid(p) ? "k" : ""}`).join(",");
+  const body = wrappedCached(`f|${profile.ownerUserId}|${sig}|${y.year}`, () => {
+    const entries = members.map((p) => ({ id: p.id, nick: p.nick, kid: wrKid(p), a: wrappedAnalysis(actx, p, y.year) }));
     return { ...wrappedLib.familyView(entries, { year: y.year }), window: y.win };
   });
   res.json(body);
@@ -10266,7 +10268,7 @@ app.post("/api/progress/:mode(movie|series|disk)/:id", express.json(), (req, res
   const key = `${mode}:${id}`;
   const validDur = Number.isFinite(duration) && duration > 0 ? duration : null;
   const finished = validDur != null && (position >= validDur - 30 || position >= validDur * 0.95);
-  if (mode === "movie" || mode === "series") wrappedLib.recordTick(userState, req.profileId, { mode, id, position, year: wrappedLib.zoner(viewing.tz)(Date.now()).y });
+  if (mode === "movie" || mode === "series") wrappedLib.recordTick(userState, req.profileId, { mode, id, position, year: wrappedZone(Date.now()).y });
   if (finished && mode === "movie") { historyLib.markWatched(userState, "movie", [id]); historyLib.clearRecentTomb(userState, "movie", id); }
   if (position < 30 || finished) {
     delete userState.progress[key];
