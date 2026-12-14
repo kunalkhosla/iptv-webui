@@ -615,7 +615,6 @@ const notifyMeLib = require("./lib/notify-me");
 const listsLib = require("./lib/lists");
 const matchLib = require("./lib/match-alerts");
 const historyLib = require("./lib/history");
-const wrappedLib = require("./lib/wrapped");
 const { GENRE_ALIASES, KNOWN_GENRES, parseQuery } = require("./lib/query-facets");
 const watchingWith = require("./lib/watching-with");
 const top10Lib = require("./lib/top10");
@@ -2928,8 +2927,6 @@ function emptyUserState() {
     watchedTomb: {},
     seriesDone: {},
     historyPaused: false,
-    // Measured watch time + play starts per year (lib/wrapped.js, docs/WRAPPED.md), server-owned.
-    watchTime: {},
   };
 }
 function normalizeSeriesSeen(v) {
@@ -2977,7 +2974,6 @@ function normalizeUserState(d) {
     watchedTomb: historyLib.normalizeTomb(d?.watchedTomb),
     seriesDone: historyLib.normalizeSeriesDone(d?.seriesDone),
     historyPaused: d?.historyPaused === true,
-    watchTime: wrappedLib.normalizeWatchTime(d?.watchTime),
   };
 }
 
@@ -7256,7 +7252,7 @@ app.get("/api/bootstrap", async (req, res, next) => {
         // categories-only refresh (?lite=1) and ignores userState.
         if (!req.query.lite) clearPendingListAdds(pid);
         // Server-owned internals stay home; the Notify-me list goes out in its public shape.
-        const { seriesSeen, notifyMe, matchFollows, matchFollowsV, lists, queue, playLog, watchedTomb, seriesDone, watchTime, ...st } = getProfileState(pid);
+        const { seriesSeen, notifyMe, matchFollows, matchFollowsV, lists, queue, playLog, watchedTomb, seriesDone, ...st } = getProfileState(pid);
         return { ...st, notifyMe: (notifyMe || []).map(notifyMeLib.publicView) };
       })(),
       // Authoritative chip-filter and kids-cert configuration. Both
@@ -9923,7 +9919,6 @@ app.post("/api/play-event/:mode(live|movie|series|disk)/:id", express.json(), (r
     const b = req.body || {};
     const sid = mode === "series" ? (b.seriesId ?? historyLib.episodeToSeries(userState).get(String(id)) ?? null) : null;
     historyLib.logPlay(userState, { mode, id, sid, season: b.season, episode: b.episode });
-    wrappedLib.recordPlay(userState, { mode, id, year: wrappedZone(Date.now()).y });
     historyLib.clearTombstones(userState, mode, id);
     if (sid != null) { delete userState.seriesDone[String(sid)]; historyLib.clearRecentTomb(userState, "series", sid); }
     // The pointer is "the episode played last", whichever client wrote it: TV
@@ -9937,85 +9932,6 @@ app.post("/api/play-event/:mode(live|movie|series|disk)/:id", express.json(), (r
   }
   const lp = getLastPlayedFor(currentAccount());
   res.json({ ok: true, ts: lp[mode][String(id)] });
-});
-
-// ── Khouch Wrapped (lib/wrapped.js, docs/WRAPPED.md) ───────────────────────
-// A profile sees only its own recap (the PIN gate already hides a locked profile:
-// req.profileId is null there). Kid profiles get a G-safe version. The family
-// recap is an aggregate for adult profiles of the same login.
-const wrappedCache = new Map(); // key -> { at, body }
-const WRAPPED_TTL_MS = 10 * 60_000;
-const wrappedZone = wrappedLib.zoner(viewing.tz);
-function wrappedNow() { return Number.isFinite(VIEWING_NOW) ? VIEWING_NOW : Date.now(); }
-function wrappedYear(req) {
-  const now = wrappedNow();
-  const win = wrappedLib.windowAt(now, viewing.tz);
-  const raw = req.query.year;
-  if (raw === undefined) return { year: win.year, win };
-  const y = Number(raw);
-  if (!Number.isInteger(y) || y < 2020 || y > wrappedZone(now).y) return { error: "bad year" };
-  return { year: y, win };
-}
-function wrappedResolver(actx) {
-  return (mode, id) => {
-    const ix = indexes[mode];
-    const s = ix?.byId?.get(id) ?? ix?.byId?.get(parseInt(id, 10));
-    if (!s) return null;
-    const t = vodMeta(actx, mode, s);
-    return {
-      name: t?.tmdb_title || s.name, poster: tilePoster(mode, s, t) || null,
-      genres: t?.genres || [], lang: t?.original_language || null, runtime: t?.runtime || null,
-      cast: (t?.cast || []).map((c) => c.name).filter(Boolean), directors: t?.directors || [],
-      cert: vodCert(actx, mode, s),
-    };
-  };
-}
-function wrappedAnalysis(actx, profile, year) {
-  const blocker = makeKidsBlocker(profile);
-  return wrappedLib.analyze(getProfileState(profile.id), {
-    year, tz: viewing.tz, zone: wrappedZone, resolve: wrappedResolver(actx),
-    lastPlayed: getLastPlayedFor(actx),
-    kidBlocked: wrKid(profile) ? (cert) => blocker({ us_cert: cert }) : null,
-  });
-}
-const wrKid = (p) => !!p && require("./lib/kids-filter").kidAgeFromProfile(p) !== null;
-function wrappedCached(key, build) {
-  const hit = wrappedCache.get(key);
-  if (hit && Date.now() - hit.at < WRAPPED_TTL_MS) return hit.body;
-  const body = build();
-  wrappedCache.set(key, { at: Date.now(), body });
-  if (wrappedCache.size > 200) for (const k of [...wrappedCache.keys()].slice(0, 100)) wrappedCache.delete(k);
-  return body;
-}
-app.get("/api/wrapped", (req, res) => {
-  res.set("Cache-Control", "no-store");
-  const profile = findProfile(req.profileId);
-  if (!profile) return res.status(401).json({ error: "profile required" });
-  const y = wrappedYear(req);
-  if (y.error) return res.status(400).json({ error: y.error });
-  const actx = currentAccount();
-  const body = wrappedCached(`p|${profile.id}|${wrKid(profile) ? "k" : "a"}|${y.year}`, () => ({
-    ...wrappedLib.profileView(wrappedAnalysis(actx, profile, y.year), { kid: wrKid(profile), nick: profile.nick }),
-    window: y.win,
-  }));
-  res.json(body);
-});
-app.get("/api/wrapped/family", (req, res) => {
-  res.set("Cache-Control", "no-store");
-  const profile = findProfile(req.profileId);
-  if (!profile) return res.status(401).json({ error: "profile required" });
-  if (wrKid(profile)) return res.status(403).json({ error: "adults_only" });
-  const y = wrappedYear(req);
-  if (y.error) return res.status(400).json({ error: y.error });
-  const actx = currentAccount();
-  // A PIN-locked adult is part of the recap only for a caller who has the parent unlock.
-  const members = profiles.profiles.filter((p) => p.ownerUserId === profile.ownerUserId && (!needsPin(p) || req.parentUnlocked));
-  const sig = members.map((p) => `${p.id}${wrKid(p) ? "k" : ""}`).join(",");
-  const body = wrappedCached(`f|${profile.ownerUserId}|${sig}|${y.year}`, () => {
-    const entries = members.map((p) => ({ id: p.id, nick: p.nick, kid: wrKid(p), a: wrappedAnalysis(actx, p, y.year) }));
-    return { ...wrappedLib.familyView(entries, { year: y.year }), window: y.win };
-  });
-  res.json(body);
 });
 
 // ── Watch history (lib/history.js, docs/HISTORY.md) ────────────────────────
@@ -10057,14 +9973,12 @@ app.delete("/api/history/:mode(movie|series)/:id(\\d{1,17})", async (req, res) =
   if (!all && st.seriesDone[String(req.params.id)]) return res.status(503).json({ error: "info_unavailable" });
   const extra = (all || []).map((e) => e.id);
   historyLib.removeTitle(st, req.params.mode, req.params.id, Date.now(), extra);
-  wrappedCache.clear();
   if (st.seenSnooze?.[req.params.mode]) delete st.seenSnooze[req.params.mode][req.params.id];
   scheduleUserStateSave();
   res.json({ ok: true });
 });
 app.delete("/api/history", (req, res) => {
   historyLib.clearAll(getProfileState(req.profileId));
-  wrappedCache.clear();
   scheduleUserStateSave();
   res.json({ ok: true });
 });
@@ -10268,7 +10182,6 @@ app.post("/api/progress/:mode(movie|series|disk)/:id", express.json(), (req, res
   const key = `${mode}:${id}`;
   const validDur = Number.isFinite(duration) && duration > 0 ? duration : null;
   const finished = validDur != null && (position >= validDur - 30 || position >= validDur * 0.95);
-  if (mode === "movie" || mode === "series") wrappedLib.recordTick(userState, req.profileId, { mode, id, position, year: wrappedZone(Date.now()).y });
   if (finished && mode === "movie") { historyLib.markWatched(userState, "movie", [id]); historyLib.clearRecentTomb(userState, "movie", id); }
   if (position < 30 || finished) {
     delete userState.progress[key];

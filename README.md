@@ -66,7 +66,6 @@ the features marked "owner only", work only for the owner's panel account.
 | Feature | Notes |
 |---|---|
 | Home rails | Hero, Continue Watching (removable per title), Watch Later, collections, genre rails |
-| Khouch Wrapped | Year-in-review per profile (hours, top titles, genres, night owl, streak, personality) and a family recap, story slides on TV and phone. [WRAPPED](docs/WRAPPED.md) |
 | Watch history | Per-profile history page, mark watched / unwatched, Not interested, pause, Because you watched. [HISTORY](docs/HISTORY.md) |
 | Top 10 in your house | The household's own viewing over 30 days; hidden under 5 titles. [TOP10](docs/TOP10.md) |
 | New episodes | Owner only. Badge and rail for followed series, polled every 6 h. [doc](docs/NEW_EPISODES_AND_NOTIFY.md) |

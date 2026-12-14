@@ -9108,7 +9108,6 @@ for (const item of el.settingsMenu.querySelectorAll(".settings-item")) {
     else if (action === "refine") openRefineModal();
     else if (action === "notify-list") openNotifyList();
     else if (action === "history") openHistory();
-    else if (action === "wrapped") openWrapped(false);
     else if (action === "match-alerts") openMatchAlerts();
     else if (action === "my-lists") openMyLists();
     else if (action === "refresh") el.refresh.click();
