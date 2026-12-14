@@ -19400,6 +19400,7 @@ setInterval(() => {
 // ===========================================================================
 const { createTrickplayStore } = require("./lib/trickplay");
 const { createMarkerStore } = require("./lib/marker-store");
+const { createSkipStore, normaliseChapters, fromChapters } = require("./lib/skip-points");
 const { createMediaSidecar } = require("./lib/media-sidecar");
 const TRICKPLAY_INTERVAL_SEC = 10;
 const trickplayStore = createTrickplayStore({
@@ -19537,24 +19538,109 @@ app.get("/api/trickplay/:mode(movie|series|disk)/:id(\\d{1,17})/:t(\\d{1,6}).jpg
   res.sendFile(f, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=604800, immutable" }, dotfiles: "allow" });
 });
 
-// Skip-intro / skip-credits markers (seconds into the title). Nulls when not
-// detected or not sure. Recap detection is not implemented (always null).
-app.get("/api/markers/:mode(movie|series|disk)/:id(\\d{1,17})", (req, res) => {
+// Skip points (seconds into the title). Nulls = not known / not sure: no button.
+// Sources per field, best first: audio fingerprints (owner, series + Disk episodes),
+// container chapters (Disk files; a local ffprobe, never the provider), the intro
+// window learned from the viewer's own marks (series + season), and for movies the
+// feature start from chapters or a viewer-set start point. Recap is chapter-only.
+const skipStore = createSkipStore({ file: path.join(DATA_DIR, "markers", "skip-points.json"), log: (m) => console.log(m) });
+const diskChapterCache = new Map(); // absPath -> { mtimeMs, v }
+async function diskChaptersFor(actx, id) {
+  const idInt = Number(id);
+  const m = Number.isFinite(idInt) ? getIndexesFor(actx).disk?.meta?.get(idInt) : null;
+  if (!m?.absPath || m.isSeriesGroup) return null;
+  let st; try { st = await fs.promises.stat(m.absPath); } catch { return null; }
+  const hit = diskChapterCache.get(m.absPath);
+  if (hit && hit.mtimeMs === st.mtimeMs) return hit.v;
+  const v = await new Promise((resolve) => {
+    execFile("ffprobe", ["-v", "error", "-print_format", "json", "-show_chapters", "-show_format", m.absPath],
+      { timeout: 20000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
+        if (err) return resolve(null);
+        try { const j = JSON.parse(out); resolve({ chapters: normaliseChapters(j.chapters), dur: Number(j.format?.duration) || 0 }); } catch { resolve(null); }
+      });
+  });
+  if (v) {
+    if (diskChapterCache.size > 3000) diskChapterCache.clear();
+    diskChapterCache.set(m.absPath, { mtimeMs: st.mtimeMs, v });
+  }
+  return v;
+}
+const skipTitleKey = (mode, id) => `${mode}:${id}`;
+
+app.get("/api/markers/:mode(movie|series|disk)/:id(\\d{1,17})", async (req, res) => {
+ try {
   const { mode, id } = req.params;
   res.set("Cache-Control", "private, max-age=60");
-  const rec = isOwnerAccount(currentAccount()) ? markerStore.get(`${mode}:${id}`) : null;
-  const m = rec?.markers || null;
-  res.json({
+  const actx = currentAccount();
+  const owner = isOwnerAccount(actx);
+  const acct = accountKeyOf(actx);
+  const rec = owner ? markerStore.get(`${mode}:${id}`) : null;
+  const fpm = rec?.markers || null;
+  const epGrp = mode !== "movie" ? sidecarGroupFor(mode, id) : null; // pure lookup on the owner index; leaks nothing
+  const grp = owner ? epGrp : null;
+  const isEpisode = mode === "series" || !!epGrp;
+  const out = {
     mode, id,
-    introStart: m?.introStart ?? null,
-    introEnd: m?.introEnd ?? null,
-    recapStart: null,
-    recapEnd: null,
-    creditsStart: m?.creditsStart ?? null,
-    source: m && (m.introStart != null || m.creditsStart != null) ? "fingerprint" : null,
-    support: m?.support || { intro: 0, credits: 0 },
+    introStart: fpm?.introStart ?? null, introEnd: fpm?.introEnd ?? null,
+    recapStart: null, recapEnd: null,
+    creditsStart: fpm?.creditsStart ?? null,
+    postCreditsStart: null,
+    featureStart: null,
+    startPoint: null,
+    source: null,
+    sources: { intro: fpm?.introStart != null ? "fingerprint" : null, credits: fpm?.creditsStart != null ? "fingerprint" : null, feature: null },
+    support: fpm?.support || { intro: 0, credits: 0 },
     analysed: { head: !!rec?.head, tail: !!rec?.tail },
-  });
+    canLearn: !!grp?.group,
+    episode: isEpisode,
+  };
+  if (mode === "disk") {
+    try {
+      const c = await diskChaptersFor(actx, id);
+      if (c?.chapters?.length) {
+        const f = fromChapters(c.chapters, c.dur, { isEpisode });
+        if (out.introStart == null && f.intro) { out.introStart = f.intro.start; out.introEnd = f.intro.end; out.sources.intro = "chapter"; }
+        if (f.recap) { out.recapStart = f.recap.start; out.recapEnd = f.recap.end; }
+        if (out.creditsStart == null && f.creditsStart != null) { out.creditsStart = f.creditsStart; out.sources.credits = "chapter"; }
+        out.postCreditsStart = f.postCreditsStart;
+        if (!isEpisode && f.featureStart != null) { out.featureStart = f.featureStart; out.sources.feature = "chapter"; }
+      }
+    } catch (e) { console.warn(`[markers] chapters: ${e.message}`); }
+  }
+  if (isEpisode && out.introStart == null && grp?.group) {
+    const l = skipStore.introFor(acct, grp.group, grp.season ?? null);
+    if (l) { out.introStart = l.start; out.introEnd = l.end; out.sources.intro = "learned"; }
+  }
+  if (!isEpisode) {
+    const sp = skipStore.startFor(acct, skipTitleKey(mode, id));
+    if (sp != null) { out.startPoint = sp; out.featureStart = sp; out.sources.feature = "user"; }
+  }
+  out.source = out.sources.intro || out.sources.credits || out.sources.feature || null;
+  res.json(out);
+ } catch (e) { console.warn(`[markers] ${e.message}`); res.status(500).json({ error: "markers_failed" }); }
+});
+
+// The viewer's own marks. body: { kind: "intro", start, end } (an episode: remembered
+// for its series + season) | { kind: "intro", clear: true } | { kind: "start", sec } |
+// { kind: "start", clear: true } (a movie's start point).
+app.post("/api/markers/:mode(movie|series|disk)/:id(\\d{1,17})/mark", express.json(), (req, res) => {
+  const { mode, id } = req.params;
+  const b = req.body || {};
+  const actx = currentAccount();
+  const acct = accountKeyOf(actx);
+  const grp = isOwnerAccount(actx) && mode !== "movie" ? sidecarGroupFor(mode, id) : null;
+  if (b.kind === "intro") {
+    if (!grp?.group) return res.status(409).json({ error: "no_series" });
+    if (b.clear === true) { skipStore.clearIntro(acct, grp.group); return res.json({ ok: true }); }
+    if (!skipStore.addIntro(acct, grp.group, grp.season ?? null, b.start, b.end)) return res.status(400).json({ error: "bad_span" });
+    return res.json({ ok: true, intro: skipStore.introFor(acct, grp.group, grp.season ?? null) });
+  }
+  if (b.kind === "start") {
+    if (mode === "series" || grp) return res.status(400).json({ error: "not_a_movie" });
+    const ok = skipStore.setStart(acct, skipTitleKey(mode, id), b.clear === true ? null : (typeof b.sec === "number" ? b.sec : NaN));
+    return ok ? res.json({ ok: true }) : res.status(400).json({ error: "bad_start" });
+  }
+  res.status(400).json({ error: "bad_kind" });
 });
 
 // Surround: crawler progress + coverage (owner).

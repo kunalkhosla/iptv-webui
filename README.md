@@ -103,7 +103,7 @@ the features marked "owner only", work only for the owner's panel account.
 | Speed | 0.75x to 1.5x for movies, series, local files and catch-up; not at the live edge or while casting |
 | Subtitles | TV and phone apps: English and Hindi from OpenSubtitles for movies and series (needs its credentials and `TMDB_API_KEY`). Web: local-library and in-stream tracks only |
 | Audio tracks | Menu for multi-audio files; defaults to the language the copy is named for, then the original, then profile preferences. [AUDIO_TRACKS](docs/AUDIO_TRACKS.md) |
-| Skip intro / credits | Owner only; series only, from audio fingerprints; coverage is partial |
+| Skip intro / credits / film opening | Fingerprints (owner, series + Disk episodes, partial), Disk-file chapters, an intro window learned from your own marks, a start point you set on a film; nothing is detected for provider VOD |
 | Scrub thumbnails | Owner only, and only for titles that were transcoded here or are in the local library. [contract](docs/NETFLIX_FEATURES.md) |
 | Autoplay next | Per profile, with "Still watching?" after N episodes |
 | Trailers and previews | Trailers are fetched with yt-dlp and played in-app. Web previews the hero and hovered tiles; the TV expands the focused tile (falling back to a short stream preview for the owner). [TRAILERS](docs/TRAILERS.md), [TILE_PREVIEWS](docs/TILE_PREVIEWS.md) |
