@@ -17844,6 +17844,7 @@ let HW_ENCODE = false;
 // entry, reaps sooner. Cost: a cap=1 slot held up to the grace after a
 // real departure — the same tradeoff live already accepted. Env-tunable
 // (the env name is historical — it now governs VOD too).
+const multiview = require("./lib/multiview");
 const LIVE_IDLE_GRACE_MS = (() => {
   const n = parseInt(process.env.LIVE_IDLE_GRACE_MS, 10);
   return Number.isFinite(n) && n > 0 ? n : 180_000;
@@ -17969,12 +17970,15 @@ function ownerKeyOf(req) {
   // Prefer the session cookie so a single browser session is one owner
   // even across hard refreshes. Fall back to IP+UA hash for non-browser
   // clients (curl scripts, the Android TV app pre-cookie).
+  // The TV's second multi-view pane sends X-Khouch-Pane: 2 and is its own owner
+  // ("#p2"), so the two panes never replace each other (lib/multiview.js).
+  const pane = multiview.paneOf(req.headers["x-khouch-pane"]);
   const cookie = parseSessionCookie(req);
-  if (cookie) return `s:${cookie.slice(0, 24)}`;
+  if (cookie) return multiview.ownerWithPane(`s:${cookie.slice(0, 24)}`, pane);
   const xff = (req.headers["x-forwarded-for"] || "").split(",")[0].trim();
   const ip = xff || req.socket.remoteAddress || "unknown";
   const ua = (req.headers["user-agent"] || "").slice(0, 64);
-  return `ip:${ip}:${crypto.createHash("sha1").update(ua).digest("hex").slice(0, 8)}`;
+  return multiview.ownerWithPane(`ip:${ip}:${crypto.createHash("sha1").update(ua).digest("hex").slice(0, 8)}`, pane);
 }
 
 // Pull mode + id out of a panel-direct URL so a /api/proxy request can
@@ -18000,6 +18004,7 @@ function parseStreamFromPanelUrl(panelUrl) {
 //   { ok: true } — proceed
 //   { ok: false, reason: "displaced" } — owner was already displaced
 function admitStream(owner, mode, id, killer, accountKey) {
+  multiview.dropStaleSiblings(streams, owner, Date.now(), LIVE_IDLE_GRACE_MS); // a pane the idle reaper would drop anyway no longer holds a slot against its sibling
   const existing = streams.get(owner);
   noteViewerActivity(owner); // Save-to-Disk waits a grace after any viewer activity
   // Anything real (a viewer, a phone download) beats a tile preview, which
@@ -18037,11 +18042,10 @@ function admitStream(owner, mode, id, killer, accountKey) {
     if (v.accountKey === accountKey && !v.displaced && !v.preview) sameAccount.push([k, v]);
   }
   if (sameAccount.length >= MAX_CONCURRENT_STREAMS) {
-    let oldest = sameAccount[0];
-    for (const [k, v] of sameAccount) {
-      if (v.since < oldest[1].since) oldest = [k, v];
-    }
-    const [oldKey, oldEntry] = oldest;
+    // Not the requester's own other multi-view pane (while anyone else holds a slot), and a
+    // background transfer before a person; otherwise the oldest.
+    const oldKey = multiview.pickVictim(streams, { requester: owner, accountKey, isBackground: diskDlSchedule.isBackgroundOwner });
+    const oldEntry = streams.get(oldKey);
     oldEntry.displaced = true; // tag survives until the entry is reaped
     for (const k of oldEntry.killers) { try { k("admit-displace"); } catch {} }
     console.log(`[concurrency] displaced ${oldKey} (acct=${accountKey}) for ${owner} (${mode}:${id}) — cap=${MAX_CONCURRENT_STREAMS}`);
@@ -19616,6 +19620,10 @@ app.get("/api/admin/sidecar", (req, res) => {
 app.post("/api/transcode/stop", express.json(), (req, res) => {
   const owner = ownerKeyOf(req);
   const r = handleStopRequest(req.body, { transcoders, streams, owner, stop: stopTranscoder });
+  // Two-match view leaving: { mode:"live", id, release:true } also frees this device's slot entries (docs/MULTIVIEW.md).
+  if (!r.error && req.body?.release === true && req.body?.mode === "live") {
+    multiview.releaseOwn(streams, { callerIp: callerIpOf(req), mode: "live", id: req.body.id, accountKey: currentAccountKey() });
+  }
   // Also an archive stretch that is still queued behind a drain.
   if (!r.error) {
     const named = req.body?.mode === "live" && req.body?.id != null ? String(req.body.id) : null;
@@ -19691,6 +19699,30 @@ app.get("/api/stream/:mode(live|movie|series|disk)/:id.:ext", async (req, res) =
   if (!plainStreamRef(req.params)) return res.status(400).json({ error: "bad id" });
   if (!(await kidPlayAllowed(req, req.params.mode, req.params.id, req.query.series))) {
     return res.status(403).json({ error: "not_allowed" });
+  }
+  // Two-match view (docs/MULTIVIEW.md): replace=1 = the viewer took a displaced pane back, so its own
+  // "displaced" tag goes (else it would be refused until the idle reaper clears it).
+  if (req.params.mode === "live" && req.query.replace === "1") {
+    multiview.clearOwnDisplaced(streams, { callerIp: callerIpOf(req), pane: multiview.paneOf(req.headers["x-khouch-pane"]), accountKey: currentAccountKey() });
+  }
+  // The TV's second pane asks before it takes a slot.
+  if (req.params.mode === "live" && multiview.paneOf(req.headers["x-khouch-pane"]) === 2 && req.query.replace !== "1") {
+    const mv = multiview.checkSecondPane(streams, {
+      accountKey: currentAccountKey(), cap: MAX_CONCURRENT_STREAMS, callerOwner: ownerKeyOf(req), callerIp: callerIpOf(req),
+      now: Date.now(), freshMs: REMOTE_SLOT_BUSY_MS, isBackground: diskDlSchedule.isBackgroundOwner,
+    });
+    if (!mv.ok) {
+      res.set("Cache-Control", "no-store");
+      const profile = findProfile(req.profileId);
+      const named = [];
+      for (const d of remote.holders(req.user.id, [])) {
+        if (String(d.id) === String(req.query.dev || "")) continue;
+        const t = remote.heldTitle(d);
+        named.push({ name: d.name, title: t && await remoteAllowed(profile, t, currentAccount()) ? t.title || null : null });
+      }
+      const holders = mv.holders.map((_, i) => named[i] || { name: "Another device", title: null }); // registry names are matched by order only
+      return res.status(409).json({ error: "busy", reason: mv.reason, cap: mv.cap, holders });
+    }
   }
   // Reject ids that aren't in this mode's index — most often this is
   // a stale URL or a mode-mixed-up link (e.g. clicking a series tile
@@ -20145,7 +20177,7 @@ app.get("/api/remote/devices", async (req, res, next) => {
 function remoteUnknownViewer(req, actx, skip = null) {
   const now = Date.now(), account = accountKeyOf(actx), mine = ownerKeyOf(req);
   for (const [owner, v] of streams) {
-    if (owner === mine || v.displaced || v.preview || v.mode === "disk" || v.accountKey !== account) continue;
+    if (multiview.sameDevice(owner, mine) || v.displaced || v.preview || v.mode === "disk" || v.accountKey !== account) continue;
     if (now - v.lastSeen >= REMOTE_SLOT_BUSY_MS || diskDlSchedule.isYieldingOwner(owner)) continue;
     if (skip && v.mode === skip.mode && String(v.id) === String(skip.id)) continue;
     return true;
@@ -20612,6 +20644,7 @@ app.get("/api/streams", (_req, res) => {
       background: diskDlSchedule.isYieldingOwner(owner),
       // A tile preview (lowest priority, stops for any viewer); not a viewer.
       preview: !!v.preview,
+      pane: multiview.isPaneOwner(owner) ? 2 : 1,
       account_hash: crypto.createHash("sha1").update(v.accountKey || "").digest("hex").slice(0, 10),
       mode: v.mode, id: v.id,
       since_ms: Date.now() - v.since,

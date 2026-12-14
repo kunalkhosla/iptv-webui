@@ -108,6 +108,7 @@ the features marked "owner only", work only for the owner's panel account.
 | Autoplay next | Per profile, with "Still watching?" after N episodes |
 | Trailers and previews | Trailers are fetched with yt-dlp and played in-app. Web previews the hero and hovered tiles; the TV expands the focused tile (falling back to a short stream preview for the owner). [TRAILERS](docs/TRAILERS.md), [TILE_PREVIEWS](docs/TILE_PREVIEWS.md) |
 | Pause keep-alive | A long pause keeps its session, up to 60 min. [doc](docs/PAUSE_KEEPALIVE.md) |
+| Two-match view | TV only: two live channels at once (side by side or big + small), sound from the focused pane; needs `MAX_CONCURRENT_STREAMS=2`. [doc](docs/MULTIVIEW.md) |
 | Chromecast | From the web and the phone app |
 
 ### Across devices and offline
