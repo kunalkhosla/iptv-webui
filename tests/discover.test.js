@@ -112,6 +112,59 @@ test("teach: spread across genres, and answers can be undone", () => {
   assert.deepEqual(st.feedback.up.movie, [5]);
   assert.deepEqual(st.feedback.down.movie, []);
   assert.equal(st.seenSnooze.movie["7"], undefined);
+
+  // watch: yes + Watch Later, once; undo removes it unless it was already there.
+  const st2 = { feedback: { up: { movie: [] }, down: { movie: [9] } }, seenSnooze: { movie: {} }, myList: { movie: [3] } };
+  const b1 = d.applyAnswer(st2, "movie", 9, "watch", 1000);
+  assert.deepEqual(st2.myList.movie, [9, 3]);
+  assert.deepEqual(st2.feedback.up.movie, [9]);
+  assert.deepEqual(st2.feedback.down.movie, []);
+  const b2 = d.applyAnswer(st2, "movie", 9, "watch", 1000);
+  assert.deepEqual(st2.myList.movie, [9, 3], "not added twice");
+  d.restoreAnswer(st2, "movie", 9, b2);
+  assert.deepEqual(st2.myList.movie, [9, 3], "was already in the list");
+  d.restoreAnswer(st2, "movie", 9, b1);
+  const bs = d.applyAnswer(st2, "movie", 11, "skip", 1000);
+  assert.ok(st2.teachSkip.movie["11"] > 1000);
+  assert.deepEqual(st2.feedback.up.movie, [], "skip has no taste effect");
+  d.restoreAnswer(st2, "movie", 11, bs);
+  assert.equal(st2.teachSkip.movie["11"], undefined);
+  assert.deepEqual(st2.myList.movie, [3]);
+  assert.deepEqual(st2.feedback.down.movie, [9]);
+});
+
+test("teach: the deck follows the household's languages, fame judged within a language", () => {
+  const cands = [];
+  for (let i = 0; i < 400; i++) cands.push({ mode: "movie", id: i, votes: 20000 - i * 30, genres: [["Drama", "Action", "Comedy"][i % 3]], lang: "en", year: 1990 + (i % 30) });
+  // Hindi vote counts are far lower than Hollywood's.
+  for (let i = 0; i < 120; i++) cands.push({ mode: "movie", id: 1000 + i, votes: 900 - i * 5, genres: [["Drama", "Romance", "Comedy"][i % 3]], lang: "hi", year: 1990 + (i % 30) });
+  for (let i = 0; i < 20; i++) cands.push({ mode: "movie", id: 2000 + i, votes: 300 - i, genres: ["Drama"], lang: "pa", year: 2010 + (i % 10) });
+  const signals = new Map([["l:hi", 33], ["l:en", 60], ["l:pa", 2]]);
+  const deck = d.chooseTeach(cands, { n: 60, signals, langs: ["en", "hi", "pa", "ur"], rng: () => 0.5 });
+  assert.equal(deck.length, 60);
+  const share = (l) => deck.filter((c) => c.lang === l).length / deck.length;
+  assert.ok(share("hi") >= 0.28, `hindi share ${share("hi")}`);
+  assert.ok(share("pa") >= 0.1, `punjabi share ${share("pa")}`);
+  assert.ok(share("en") >= 0.3);
+  assert.equal(new Set(deck.map((c) => c.id)).size, 60);
+  // Fame within the language: the best-known Hindi titles come first, not random ones.
+  assert.ok(deck.filter((c) => c.lang === "hi").every((c) => c.votes > 500));
+
+  const only = d.chooseTeach(cands, { n: 30, lang: "hi", rng: () => 0.5 });
+  assert.equal(only.length, 30);
+  assert.ok(only.every((c) => c.lang === "hi"));
+  assert.equal(d.chooseTeach(cands, { n: 30, lang: "pa", rng: () => 0.5 }).length, 20, "few titles: all of them, no padding");
+  assert.equal(d.chooseTeach(cands, { n: 5, lang: "xx" }).length, 0);
+});
+
+test("fresh feedback outranks old: newest first, once each", () => {
+  const old = Array.from({ length: 112 }, (_, i) => i);
+  const fresh = Array.from({ length: 20 }, (_, i) => 5000 + i);
+  const list = [...old, ...fresh, 3];
+  const top = d.newestFirst(list, 21);
+  assert.equal(top[0], 3);
+  assert.deepEqual(top.slice(1), fresh.slice().reverse());
+  assert.equal(d.newestFirst(list).length, 132);
 });
 
 test("worth it: shaping, and what a kid profile gets", () => {

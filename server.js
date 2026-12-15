@@ -2888,6 +2888,9 @@ function emptyUserState() {
     // a "disliked" signal, and only affects the For You candidate pool
     // — never hides the title from browse/search.
     seenSnooze: emptyModeObjects(),
+    // Swipe to teach "Never heard of it": id -> expiresAtMs. Server-owned (only
+    // /api/teach/answer writes it; a whole-state save never touches it).
+    teachSkip: emptyModeObjects(),
     recents:   emptyModeBuckets(),
     watched:   [],
     lastEpisode: {},
@@ -2951,6 +2954,7 @@ function normalizeUserState(d) {
       down: pickModeBuckets(d.feedback.down, emptyModeBuckets()),
     } : e.feedback,
     seenSnooze: pickModeObjects(d?.seenSnooze, e.seenSnooze),
+    teachSkip: pickModeObjects(d?.teachSkip, e.teachSkip),
     recents:   pickModeBuckets(d?.recents, e.recents),
     watched:     Array.isArray(d?.watched)         ? d.watched         : e.watched,
     lastEpisode: d?.lastEpisode && typeof d.lastEpisode === "object" ? d.lastEpisode : e.lastEpisode,
@@ -14236,7 +14240,8 @@ function saveTasteProfiles() {
 // (untimestamped, appended last, tagged so the model can weigh
 // deliberate curation above passive watching). Returns the lines plus
 // the id set, so candidates can exclude what the viewer already saw.
-function tasteSignalFor(state, mode, cap = 40) {
+const discoverLib = require("./lib/discover");
+function tasteSignalFor(state, mode, cap = 50) {
   const ix = indexes[mode];
   // Ids arrive as strings or numbers depending on the panel and the
   // client that wrote them — same reason every other lookup in this
@@ -14251,6 +14256,9 @@ function tasteSignalFor(state, mode, cap = 40) {
     seen.add(key);
     ids.push(id);
   };
+  // The freshest thumbs-ups lead: a just-taught taste must outweigh older history.
+  const freshUp = new Set(discoverLib.newestFirst(state.feedback?.up?.[mode], 25).map(String));
+  freshUp.forEach(pushId);
   Object.entries(state.progress || {})
     .filter(([k]) => k.startsWith(mode + ":"))
     .sort((a, b) => (b[1]?.t || 0) - (a[1]?.t || 0))
@@ -14282,11 +14290,14 @@ function tasteSignalFor(state, mode, cap = 40) {
   // the exclusion set, dual spelling like `watched`) AND surface it to
   // Claude as explicit negative signal via the `disliked` lines below.
   const disliked = [];
-  for (const rawId of (state.feedback?.down?.[mode] || [])) {
+  const downs = state.feedback?.down?.[mode] || [];
+  for (const rawId of downs) {
     excludeIds.add(String(rawId));
     const n = parseInt(rawId, 10);
     if (Number.isFinite(n)) excludeIds.add(String(n));
-    if (disliked.length >= 20) continue;
+  }
+  // Newest first, so a fresh "Not for me" is never the one cut by the cap.
+  for (const rawId of discoverLib.newestFirst(downs, 40)) {
     const s = lookup(rawId);
     if (!s) continue;
     const t = tmdbCache[`${mode}:${s.id}`];
@@ -14318,7 +14329,8 @@ function tasteSignalFor(state, mode, cap = 40) {
     const t = tmdbCache[`${mode}:${s.id}`];
     const genres = Array.isArray(t?.genres) && t.genres.length ? ` — ${t.genres.join("/")}` : "";
     const lang = t?.original_language ? ` [${t.original_language}]` : "";
-    const curated = curatedFrom.has(String(id)) ? " (favorite)"
+    const curated = freshUp.has(String(id)) ? " (liked recently)"
+      : curatedFrom.has(String(id)) ? " (favorite)"
       : likedFrom.has(String(id)) ? " (liked)" : "";
     signal.push(`${s.name} (${t?.year || s.year || "?"})${genres}${lang}${curated}`);
   }
@@ -17617,6 +17629,26 @@ app.get("/api/refine/candidates/:mode(movie|series)", (req, res) => {
 const refineInFlight = new Set();
 const refineBuiltAt = new Map(); // profileId -> ms; a re-rank is two model calls
 const REFINE_COOLDOWN_MS = 2 * 60_000;
+// Right after "Teach my taste" the viewer is waiting to see the effect: a short guard only.
+const TEACH_REBUILD_COOLDOWN_MS = 20_000;
+const teachWeeklyAt = new Map(); // profileId -> ms of the last teach-triggered weekly remake
+const TEACH_WEEKLY_GAP_MS = 6 * 3600_000;
+// Remake this profile's weekly set / New for you now instead of Friday. Same
+// background model slot and AI-paused / backoff rules as the manual refresh,
+// but it does not use up the manual refresh allowance; at most one per 6 h.
+async function refreshWeeklyAfterTeach(profile) {
+  try {
+    await loadWeeklyCatalogs();
+    if (!profile || profile.kidsBirthYear || !isOwnerAccount(currentAccount()) || !ai.aiEnabled()) return "skipped";
+    if (weeklyRunning.has(profile.id)) return "running";
+    if (Date.now() < weeklyRetryAt || ai.status().paused) return "skipped";
+    if (weeklySignal(profile).length < weeklyLib.MIN_SIGNAL) return "not_enough_history";
+    if (Date.now() - (teachWeeklyAt.get(profile.id) || 0) < TEACH_WEEKLY_GAP_MS) return "recent";
+    teachWeeklyAt.set(profile.id, Date.now());
+    queueWeekly(profile, weeklySlot().key).catch(() => {});
+    return "queued";
+  } catch (e) { return "skipped"; }
+}
 app.post("/api/refine/rebuild", async (req, res) => {
   if (!ai.aiEnabled()) return res.json({ ok: false, error: "AI not configured" });
   const pid = req.profileId;
@@ -17625,13 +17657,15 @@ app.post("/api/refine/rebuild", async (req, res) => {
   // The nightly rebuild already covers this profile — don't double-run a
   // Claude pass (both the per-profile lock and the global nightly lock).
   if (refineInFlight.has(pid) || tasteRebuildRunning) return res.status(409).json({ ok: false, error: "already running" });
-  if (Date.now() - (refineBuiltAt.get(pid) || 0) < REFINE_COOLDOWN_MS) return res.status(429).json({ ok: false, error: "cooldown" });
+  const teach = req.query.teach === "1";
+  if (Date.now() - (refineBuiltAt.get(pid) || 0) < (teach ? TEACH_REBUILD_COOLDOWN_MS : REFINE_COOLDOWN_MS)) return res.status(429).json({ ok: false, error: "cooldown" });
   refineInFlight.add(pid);
   try {
     const actx = getAccountForUser(getUserById(p.ownerUserId));
     const built = await accountStore.run(actx, () => buildTasteForProfile(p, { interactive: true }));
     if (built) { tasteProfiles[pid] = built; saveTasteProfiles(); refineBuiltAt.set(pid, Date.now()); }
-    res.json({ ok: true, built: !!built });
+    const weekly = teach ? await accountStore.run(actx, () => refreshWeeklyAfterTeach(p)) : undefined;
+    res.json({ ok: true, built: !!built, ...(weekly ? { weekly } : {}) });
   } catch (e) {
     res.status(500).json({ ok: false, error: redactAllUrls(e.message) });
   } finally {
@@ -17646,7 +17680,7 @@ require("./lib/discover-routes")(app, {
   getProfileState, findProfile, makeKidsBlocker, vodGateFor, vodCert, vodTile, makeVariantHider, startedIdsFor,
   effCert, cleanPanelTitle, suffixOf, LANG_TAG_TO_ISO, tasteProfiles, historyLib, trailerCache, trailerPrefetch,
   trailerAllowKey, scheduleUserStateSave, makeJsonSaver, DATA_DIR, TMDB_IMG_BASE, searchIsDescriptive,
-  householdProfiles, watchOptions, watchViewer, viewing, viewingContext,
+  householdProfiles, watchOptions, watchViewer, viewing, viewingContext, notePendingListAdd,
   pinLocked: (p) => isAdultProfile(p) && pinProfilesOf(p?.ownerUserId).length > 0,
 });
 

@@ -312,11 +312,15 @@ function teachSync(mode, id, now) {
   }
   if (now.seen) state.seenSnooze[mode][id] = now.seen;
   else delete state.seenSnooze[mode][id];
+  if (now.list !== undefined) {
+    if (now.list) state.myList[mode].add(id); else state.myList[mode].delete(id);
+    try { localStorage.setItem(`myList:${mode}`, JSON.stringify([...state.myList[mode]])); } catch {}
+  }
 }
 
 async function openTeach() {
   const body = xDialog("Teach my taste", "x-teach");
-  const T = DISC.teach = { items: [], i: 0, answered: 0, shown: [], undo: [], chain: Promise.resolve(), body, busy: true, empty: false };
+  const T = DISC.teach = { items: [], i: 0, answered: 0, taught: 0, sinceRebuild: 0, language: "mixed", languages: [], note: "", shown: [], undo: [], chain: Promise.resolve(), body, busy: true, empty: false };
   xOnClose(() => teachDone(T));
   body.append(xEl("p", "x-note", "Loading…"));
   await teachLoad(T);
@@ -325,7 +329,10 @@ async function openTeach() {
 async function teachLoad(T) {
   T.busy = true;
   try {
-    const d = await xApi("GET", `/api/teach?exclude=${T.shown.slice(-300).join(",")}`);
+    const lang = T.language === "mixed" ? "" : `&language=${encodeURIComponent(T.language)}`;
+    const d = await xApi("GET", `/api/teach?exclude=${T.shown.slice(-300).join(",")}${lang}`);
+    T.languages = d.languages || T.languages;
+    T.note = d.note || "";
     T.items = d.items;
     T.i = 0;
     T.empty = !d.items.length;
@@ -366,6 +373,20 @@ function teachDraw(T) {
   fill.style.width = `${T.items.length ? Math.round((T.i / T.items.length) * 100) : 100}%`;
   meter.append(fill);
   body.append(bar, meter);
+  if (T.languages.length > 1) {
+    const chips = xEl("div", "teach-langs");
+    for (const [code, name] of [["mixed", "Mixed"], ...T.languages.map((l) => [l.code, l.name])]) {
+      const b = discButton(name, "act-ghost teach-chip" + (T.language === code ? " on" : ""), () => {
+        if (T.busy || T.language === code) return;
+        T.language = code;
+        teachLoad(T);
+      });
+      b.setAttribute("aria-pressed", T.language === code ? "true" : "false");
+      chips.append(b);
+    }
+    body.append(chips);
+  }
+  if (T.note) body.append(xEl("p", "x-note", T.note));
   if (!it) {
     body.append(xEl("p", "x-note", T.empty ? "Nothing more to ask about right now." : "That's the set."));
     if (!T.empty) body.append(discButton("More titles", "act-ghost", () => { if (!T.busy) teachLoad(T); }));
@@ -374,6 +395,7 @@ function teachDraw(T) {
   const card = xEl("div", "teach-card");
   const info = xEl("div", "teach-info");
   info.append(
+    xEl("div", "ask-meta", "Is this your kind of thing?"),
     xEl("div", "teach-name", it.name),
     xEl("div", "ask-meta", [discMeta(it), (it.genres || []).join(", ")].filter(Boolean).join(" · ")),
     xEl("p", "teach-plot", it.plot || ""),
@@ -394,10 +416,11 @@ function teachDraw(T) {
   card.addEventListener("pointercancel", release);
   const row = xEl("div", "teach-actions");
   row.append(
-    discButton("No", "act-ghost teach-no", () => teachAnswer(T, "no")),
-    discButton("Seen it", "act-ghost", () => teachAnswer(T, "seen")),
-    discButton("Don't know it", "act-ghost", () => teachAnswer(T, null)),
-    discButton("Yes", "x-primary teach-yes", () => teachAnswer(T, "yes")),
+    discButton("Not for me", "act-ghost teach-no", () => teachAnswer(T, "no")),
+    discButton("Seen it, no opinion", "act-ghost", () => teachAnswer(T, "seen")),
+    discButton("Add to Watch Later", "act-ghost teach-watch", () => teachAnswer(T, "watch")),
+    discButton("Never heard of it", "act-ghost", () => teachAnswer(T, "skip")),
+    discButton("My kind of thing", "x-primary teach-yes", () => teachAnswer(T, "yes")),
   );
   body.append(card, row);
 }
@@ -405,19 +428,23 @@ function teachDraw(T) {
 function teachAnswer(T, answer) {
   const it = T.items[T.i];
   if (!it) return;
-  const step = { item: it, i: T.i, items: T.items, before: null, answered: !!answer };
+  const step = { item: it, i: T.i, items: T.items, before: null, answered: !!answer, taught: !!answer && answer !== "skip" };
   T.undo.push(step);
   T.i++;
   if (answer) {
     T.answered++;
+    if (step.taught) { T.taught++; T.sinceRebuild++; }
     T.chain = T.chain.then(async () => {
       try {
         const r = await xApi("POST", "/api/teach/answer", { mode: it.mode, id: it.id, answer });
         step.before = r.before;
         teachSync(it.mode, it.id, r.now);
+        // Every 5th taught answer re-ranks while the screen is still open.
+        if (step.taught && T.sinceRebuild >= 5) { T.sinceRebuild = 0; teachRebuild(); }
       } catch {
         step.answered = false;
         T.answered--;
+        if (step.taught) { T.taught--; T.sinceRebuild--; }
         toast("Couldn't save that answer", 2500);
         if (DISC.teach === T) teachRender(T);
       }
@@ -436,6 +463,7 @@ function teachUndo(T) {
     try {
       const r = await xApi("POST", "/api/teach/answer", { mode: step.item.mode, id: step.item.id, restore: step.before });
       T.answered--;
+      if (step.taught) { T.taught--; T.sinceRebuild = Math.max(0, T.sinceRebuild - 1); }
       teachSync(step.item.mode, step.item.id, r.now);
     } catch { toast("Couldn't undo that", 2500); }
     if (DISC.teach === T) teachRender(T);
@@ -443,32 +471,44 @@ function teachUndo(T) {
   teachRender(T);
 }
 
+// Re-rank For You now, then reload the Home rails (For You, New for you, Weekly
+// picks) so the change shows without a restart. One at a time; the server
+// allows one per 20 s.
+let teachRebuilding = null;
+async function teachRebuild() {
+  if (teachRebuilding) return teachRebuilding;
+  teachRebuilding = (async () => {
+    try {
+      const r = await fetch("/api/refine/rebuild?teach=1", { method: "POST" });
+      const d = await r.json().catch(() => ({}));
+      if (d.ok && d.built) {
+        state.home.movie = null; state.home.series = null;
+        if (state.mode === "movie" || state.mode === "series") { await fetchHomeRails(state.mode); refreshView(); }
+        return true;
+      }
+    } catch {}
+    return false;
+  })().finally(() => { teachRebuilding = null; });
+  return teachRebuilding;
+}
+
 async function teachDone(T) {
   if (DISC.teach === T) DISC.teach = null;
   await T.chain;
   if (!T.answered) return;
   refreshView();
-  // A re-rank is two model calls: not worth it for one or two answers.
-  if (T.answered < 3) { toast("Saved. For You catches up overnight"); return; }
-  try {
-    const r = await fetch("/api/refine/rebuild", { method: "POST" });
-    const d = await r.json().catch(() => ({}));
-    if (d.ok && d.built) {
-      state.home.movie = null; state.home.series = null;
-      if (state.view === "home" && (state.mode === "movie" || state.mode === "series")) { await fetchHomeRails(state.mode); refreshView(); }
-      toast("Recommendations updated");
-      return;
-    }
-  } catch {}
-  toast("Saved. For You catches up overnight");
+  if (!T.taught) return;
+  toast("Updating your picks…", 60000);
+  const ok = await teachRebuild();
+  toast(ok ? "Your picks are updated" : "Saved. For You catches up overnight", 3000);
 }
 
 document.addEventListener("keydown", (e) => {
   const T = DISC.teach;
   if (!T || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   const k = e.key.toLowerCase();
-  const act = k === "arrowright" || k === "y" ? "yes" : k === "arrowleft" || k === "n" ? "no" : k === "arrowup" || k === "s" ? "seen" : k === "arrowdown" ? "skip" : null;
-  if (act) { e.preventDefault(); teachAnswer(T, act === "skip" ? null : act); }
+  const act = k === "arrowright" || k === "y" ? "yes" : k === "arrowleft" || k === "n" ? "no" : k === "arrowup" || k === "s" ? "seen" : k === "arrowdown" ? "skip" : k === "w" ? "watch" : null;
+  if (act) { e.preventDefault(); teachAnswer(T, act); }
   else if (k === "z" || k === "backspace" || k === "u") { e.preventDefault(); teachUndo(T); }
 }, true);
 

@@ -268,6 +268,14 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const teach = (await j("/api/teach")).body;
   assert.ok(teach.items.length >= 6);
   assert.ok(teach.items.every((i) => real.has(i.id) && i.poster && i.mode === "movie"));
+  assert.equal(teach.language, "mixed");
+  assert.ok(Array.isArray(teach.languages));
+  const onlyEn = (await j("/api/teach?language=en")).body;
+  assert.equal(onlyEn.language, "en");
+  assert.ok(onlyEn.items.length >= 1);
+  const onlyZz = (await j("/api/teach?language=zz")).body;
+  assert.equal(onlyZz.items.length, 0);
+  assert.ok(/No .* titles left/.test(onlyZz.note || ""));
   const yes = (await post("/api/teach/answer", { mode: "movie", id: 100, answer: "yes" })).body;
   assert.equal(yes.now.up, true);
   assert.deepEqual((await j("/api/bootstrap")).body.userState.feedback.up.movie, [100]);
@@ -282,6 +290,18 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   assert.equal((await post("/api/teach/answer", { mode: "movie", id: 100, answer: "maybe" })).status, 400);
   assert.equal((await post("/api/teach/answer", { mode: "movie", id: 4242, answer: "yes" })).status, 404);
   await post("/api/teach/answer", { mode: "movie", id: 103, answer: "yes" });
+  const wl = (await post("/api/teach/answer", { mode: "movie", id: 109, answer: "watch" })).body;
+  assert.equal(wl.now.up, true);
+  assert.equal(wl.now.list, true);
+  assert.ok((await j("/api/bootstrap")).body.userState.myList.movie.includes(109));
+  const sk = (await post("/api/teach/answer", { mode: "movie", id: 108, answer: "skip" })).body;
+  assert.ok(sk.now.skip > Date.now());
+  assert.ok(!(await j("/api/teach")).body.items.some((i) => i.id === 108), "skipped titles are not asked again");
+  assert.deepEqual((await j("/api/bootstrap")).body.userState.feedback.up.movie.filter((x) => x === 108), []);
+  await post("/api/teach/answer", { mode: "movie", id: 108, restore: sk.before });
+  const wlUndo = (await post("/api/teach/answer", { mode: "movie", id: 109, restore: wl.before })).body;
+  assert.equal(wlUndo.now.list, false);
+  assert.ok(!((await j("/api/bootstrap")).body.userState.myList.movie || []).includes(109));
 
   // Worth it?
   assert.equal((await j("/api/worth/movie/100?peek=1")).body.status, "available");

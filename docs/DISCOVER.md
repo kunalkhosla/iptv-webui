@@ -99,16 +99,24 @@ Code: `lib/search-intent.js` (description or title), `lib/discover.js` (when it 
 
 | Route | |
 |---|---|
-| `GET /api/teach?exclude=movie:1,...` | `{ items, rated }`: up to 24 well-known titles spread over genre, language, decade and kind, weighted to what has been answered least |
-| `POST /api/teach/answer` `{ mode, id, answer: yes\|no\|seen }` | `{ ok, before, now }` |
+| `GET /api/teach?exclude=movie:1,...&language=hi` | `{ items, rated, languages: [{code,name}], language, note? }`: up to 24 well-known titles. Mixed (default): language share = half the profile's own history mix, half an even split over its onboarded languages (so a profile with Hindi in the mix and 4 languages gets ~30% Hindi), spread over genre, decade and kind; fame is judged within the language (Hindi vote counts are compared with Hindi). Language = TMDB original language (dubs never count). `language=<iso>`: that language only, `note` says so when few are left. `languages` are the chips |
+| `POST /api/teach/answer` `{ mode, id, answer: yes\|no\|seen\|watch }` | `{ ok, before, now }` |
 | `POST /api/teach/answer` `{ mode, id, restore: before }` | undo |
 
-Yes and No are the thumbs stores; Seen it is `seenSnooze` for a year. `now` is
-what a client must copy into its own state, or its next whole-state save puts
+| Answer | Label (all clients) |
+|---|---|
+| `yes` | My kind of thing |
+| `no` | Not for me |
+| `seen` | Seen it, no opinion |
+| `watch` | Add to Watch Later (not seen it, wants to: counts as yes and adds to the profile's Watch Later = `myList`, newest first, once; undo takes it out again unless it was already there) |
+| `skip` | Never heard of it (remembered for a year in `userState.teachSkip`, id -> expiry, so the deck never asks again; no taste effect; undo clears it; server-owned, clients never send it) |
+
+Each card carries the line "Is this your kind of thing?". Yes and No are the thumbs stores; Seen it is `seenSnooze` for a year. `now` is
+what a client must copy into its own state (feedback, seenSnooze and, for `watch`, Watch Later; `now.list`), or its next whole-state save puts
 the old values back. After 3 or more answers the client calls
 `POST /api/refine/rebuild` (For You re-rank; one per profile per 2 minutes).
 
-Keys: web arrows or Y / N / S, Z to undo; phone swipe; TV D-pad.
+Keys: web arrows or Y / N / S / W, Z to undo; phone swipe; TV D-pad.
 
 ## Worth it?
 
@@ -148,3 +156,14 @@ via yt-dlp, never the provider); `preparing` says how many.
 
 The same question from a profile is cached for 6 hours. The CLI backend adds
 hourly caps ([AI_BACKEND](AI_BACKEND.md)).
+
+### Immediate effect
+
+| What | When |
+|---|---|
+| Answers, Watch Later, skips, taste stores | at once (server state, copied by the client from `now`) |
+| For You re-rank (`POST /api/refine/rebuild?teach=1`, 20 s guard instead of 2 min; the model call, about a minute) | when Teach closes, and on every 5th taught answer while it is open; clients then reload the Home rails |
+| Weekly picks / New for you remake (same background model slot, adult owner-account profiles with 3+ likes; not counted against the manual refresh allowance; at most once per 6 h) | queued by the same rebuild call (`weekly: queued`); arrives when the model returns, the Friday schedule is unchanged |
+| AI picks in Search, "Worth it?" personal lines | cached ones from before the last answer are no longer used |
+
+The For You signal puts the newest 25 thumbs-ups first (tagged "liked recently") and the 40 newest dislikes, so fresh answers outweigh years of history.
