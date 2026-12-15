@@ -16114,6 +16114,7 @@ function notePendingListAdd(profileId, key, mode, id) {
   if (!m) { m = new Map(); pendingListAdds.set(profileId, m); }
   m.set(`${key}|${mode}|${id}`, Date.now());
 }
+function dropPendingListAdd(profileId, key, mode, id) { pendingListAdds.get(profileId)?.delete(`${key}|${mode}|${id}`); }
 function clearPendingListAdds(profileId) { pendingListAdds.delete(profileId); }
 function mergePendingListAdds(profileId, userState) {
   const m = pendingListAdds.get(profileId);
@@ -17664,8 +17665,9 @@ app.post("/api/refine/rebuild", async (req, res) => {
     const actx = getAccountForUser(getUserById(p.ownerUserId));
     const built = await accountStore.run(actx, () => buildTasteForProfile(p, { interactive: true }));
     if (built) { tasteProfiles[pid] = built; saveTasteProfiles(); refineBuiltAt.set(pid, Date.now()); }
-    const weekly = teach ? await accountStore.run(actx, () => refreshWeeklyAfterTeach(p)) : undefined;
-    res.json({ ok: true, built: !!built, ...(weekly ? { weekly } : {}) });
+    // Not awaited: loading the weekly catalogs can be slow and Home must not wait for it.
+    if (teach) accountStore.run(actx, () => refreshWeeklyAfterTeach(p)).catch(() => {});
+    res.json({ ok: true, built: !!built });
   } catch (e) {
     res.status(500).json({ ok: false, error: redactAllUrls(e.message) });
   } finally {
@@ -17680,7 +17682,7 @@ require("./lib/discover-routes")(app, {
   getProfileState, findProfile, makeKidsBlocker, vodGateFor, vodCert, vodTile, makeVariantHider, startedIdsFor,
   effCert, cleanPanelTitle, suffixOf, LANG_TAG_TO_ISO, tasteProfiles, historyLib, trailerCache, trailerPrefetch,
   trailerAllowKey, scheduleUserStateSave, makeJsonSaver, DATA_DIR, TMDB_IMG_BASE, searchIsDescriptive,
-  householdProfiles, watchOptions, watchViewer, viewing, viewingContext, notePendingListAdd,
+  householdProfiles, watchOptions, watchViewer, viewing, viewingContext, notePendingListAdd, dropPendingListAdd,
   pinLocked: (p) => isAdultProfile(p) && pinProfilesOf(p?.ownerUserId).length > 0,
 });
 

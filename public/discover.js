@@ -379,6 +379,8 @@ function teachDraw(T) {
       const b = discButton(name, "act-ghost teach-chip" + (T.language === code ? " on" : ""), () => {
         if (T.busy || T.language === code) return;
         T.language = code;
+        // Cards fetched but never answered may be asked again in another language.
+        T.shown = T.undo.filter((st) => st.answered).map((st) => `${st.item.mode}:${st.item.id}`);
         teachLoad(T);
       });
       b.setAttribute("aria-pressed", T.language === code ? "true" : "false");
@@ -440,7 +442,7 @@ function teachAnswer(T, answer) {
         step.before = r.before;
         teachSync(it.mode, it.id, r.now);
         // Every 5th taught answer re-ranks while the screen is still open.
-        if (step.taught && T.sinceRebuild >= 5) { T.sinceRebuild = 0; teachRebuild(); }
+        if (step.taught && T.sinceRebuild >= 5) { T.sinceRebuild = 0; T.rebuilt = true; teachRebuild(); }
       } catch {
         step.answered = false;
         T.answered--;
@@ -483,8 +485,19 @@ async function teachRebuild() {
       const d = await r.json().catch(() => ({}));
       if (d.ok && d.built) {
         state.home.movie = null; state.home.series = null;
-        if (state.mode === "movie" || state.mode === "series") { await fetchHomeRails(state.mode); refreshView(); }
+        if (state.view === "home" && (state.mode === "movie" || state.mode === "series")) { await fetchHomeRails(state.mode); refreshView(); }
         return true;
+      }
+      // Inside the server's 20 s guard (a re-rank just ran): once more when it is over.
+      if (r.status === 429 || r.status === 409) {
+        await new Promise((res) => setTimeout(res, 21000));
+        const r2 = await fetch("/api/refine/rebuild?teach=1", { method: "POST" });
+        const d2 = await r2.json().catch(() => ({}));
+        if (d2.ok && d2.built) {
+          state.home.movie = null; state.home.series = null;
+          if (state.view === "home" && (state.mode === "movie" || state.mode === "series")) { await fetchHomeRails(state.mode); refreshView(); }
+          return true;
+        }
       }
     } catch {}
     return false;
@@ -499,7 +512,9 @@ async function teachDone(T) {
   refreshView();
   if (!T.taught) return;
   toast("Updating your picks…", 60000);
-  const ok = await teachRebuild();
+  // A rebuild still running from the 5th answer may not have seen the last ones: finish it, then rank once more.
+  if (teachRebuilding) { await teachRebuilding; }
+  const ok = T.sinceRebuild > 0 || !T.rebuilt ? await teachRebuild() : true;
   toast(ok ? "Your picks are updated" : "Saved. For You catches up overnight", 3000);
 }
 
