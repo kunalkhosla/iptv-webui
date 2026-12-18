@@ -46,3 +46,23 @@ Headless Chromium has no H.264, so swap the `<video>` source for a local VP9 web
 | Title page | Row 1: main action (Play / Resume + episode) and Trailer. Row 2: quiet Watch Later, Lists, thumbs, more. Worth it? card, cast and More from <person>, and Resume by last-watched episode are unchanged server-driven features. |
 | Teach my taste | Opens the existing swipe deck (My kind of thing / Not for me / Seen it, no opinion / Add to Watch Later / Never heard of it, language chips, keys Y N S W Z). Settings and the gear menu now point at it instead of the old Refine dialog. |
 | Accessibility | Toggle buttons expose `aria-pressed`; the seek bar and volume expose `aria-valuetext` and the seek bar handles Home / End / PageUp / PageDown. |
+
+## Phase 3: Home parity, continue episode, kids
+
+| Area | Behaviour |
+|---|---|
+| Hero art | Order: the server's TMDB `backdrop` on the hero item, then the poster (blurred and enlarged so a portrait image fills the stage), then the panel icon; `posterFor()` can still upgrade. A cached trailer clip (`preview` on the hero item) starts after the hero delay without a poster lookup. |
+| Calm Home | `KNf.calmRails` (same rules as the phone `HomeMix.calm`): New for you drops titles already in Weekly picks; Tonight's pick goes when Weekly picks exists; For You only when neither Weekly picks nor New for you has anything; at most 2 themed / curated rails (shelves first, then Top 10 / mood / surround), then at most 3 panel-category rails. Continue, New episodes, Now on Khouch, Recently watched, trailers, Watch Later and Favorites always stay. |
+| Live now | `home-live.js`: a name-only channel chip rail from `/api/home/live` "On now", placed right after the head rails (Continue / New episodes / Now on Khouch), adult profiles only. A slim `Sports - N live` chip on the Home chip strip opens Live > Sports (no stacked sports rails on Home). |
+| Continue episode | `KNf.seriesNextUp` is a port of the companion `SeriesEpisodes.nextUp`: the newest of the server continue pointer (`lastEpisode`) and every saved position wins; 90%+ played or a `done` pointer moves to the next episode across seasons (after the last: the first). The main button reads `Resume S2:E5` (saved position), `Continue S2:E6` (next after a finished one) or `Play S1:E1` (no history); the detail opens on that season, scrolls the row into view and marks it "Up next". |
+| AI search | Descriptive queries show the AI picks block first; the empty "No results" line is hidden under it. |
+| Kid profiles | `body.kid-profile`: certificate badges only (no star ratings, no Worth it?, no Ask, no match alerts / recordings buttons), Sports segment and Home Sports chip hidden, Settings hides the autoplay rows, PIN, match alerts, channel remote and the Server group. |
+| Live guide | One pill style for the toolbar actions; the now line is ochre. |
+
+## Remaining gaps (web vs Android)
+
+- Person pages and "Not on Khouch yet" need real TMDB data; only the empty shells were exercised against the fake stack.
+- The server-side "On now" rail was not produced by the fake EPG (the client rail was exercised with a stubbed response).
+- Disk tab, multiview (TV only) and recordings were not restyled or deeply audited; recordings opens in the shared dialog style.
+- Hero trailer clip decoding was not exercised (headless Chromium has no H.264).
+- No real-device pass (touch, PiP, Media Session, iOS Safari).

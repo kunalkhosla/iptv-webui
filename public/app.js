@@ -545,6 +545,7 @@ async function bootstrap() {
     state.activeProfile = d.profile || null;
     state.activeUser = d.user || null;
     state.kidsAge = deriveKidsAge(state.activeProfile);
+    document.body.classList.toggle("kid-profile", !!(state.activeProfile && state.activeProfile.kidsBirthYear));
     applyFilterConfig(d.filterConfig);
     syncProfileChip();
     // Toggle owner-only sections (Invite a friend, etc.) in Settings.
@@ -1616,7 +1617,8 @@ function paintHero(pick) {
   const eyebrow = isResume
     ? "Continue watching"
     : (state.mode === "movie" ? "Featured movie" : "Featured series");
-  const meta = [pick.year, pick.rating ? `★ ${Number(pick.rating).toFixed(1)}` : null]
+  const kidProfile = document.body.classList.contains("kid-profile");
+  const meta = [pick.year, pick.rating && !kidProfile ? `★ ${Number(pick.rating).toFixed(1)}` : null]
     .filter(Boolean).join(" · ");
 
   el.hero.querySelector(".hero-eyebrow").textContent = eyebrow;
@@ -1633,7 +1635,10 @@ function paintHero(pick) {
   // Image swap (panel first, then TMDB upgrade if available).
   const bg = el.hero.querySelector(".hero-bg");
   if (bg) bg.style.backgroundImage = "";
-  const setHeroBg = (url, forItemId) => {
+  // Art order: the server's TMDB backdrop that rides on the hero item, then the
+  // poster (blurred and enlarged so a portrait image still fills the stage), then
+  // the panel icon. posterFor() below can still upgrade to a better backdrop.
+  const setHeroBg = (url, forItemId, asPoster) => {
     if (!url) return;
     const img = new Image();
     img.referrerPolicy = "no-referrer";
@@ -1643,21 +1648,27 @@ function paintHero(pick) {
       // the new slide.
       if (_heroItems[_heroIdx] && _heroItems[_heroIdx].id !== forItemId) return;
       const bgNow = el.hero.querySelector(".hero-bg");
-      if (bgNow) bgNow.style.backgroundImage = `url("${url}")`;
+      if (!bgNow) return;
+      if (!asPoster || !bgNow.style.backgroundImage || bgNow.classList.contains("is-poster")) {
+        bgNow.classList.toggle("is-poster", !!asPoster);
+        bgNow.style.backgroundImage = `url("${url}")`;
+      }
     };
     img.src = url;
   };
-  if (pick.icon) setHeroBg(pick.icon, pick.id);
+  if (pick.icon) setHeroBg(pick.icon, pick.id, true);
+  if (pick.poster) setHeroBg(pick.poster, pick.id, true);
+  if (pick.backdrop) setHeroBg(pick.backdrop, pick.id, false);
   posterFor(state.mode, pick.id).then((d) => {
     if (!d) return;
     if (_heroItems[_heroIdx] && _heroItems[_heroIdx].id !== pick.id) return; // rotated past
     if (d.logo && !pick.logo) setTitleLogo(el.hero.querySelector(".hero-title"), d.logo, pick.name);
-    if (d.backdrop) setHeroBg(d.backdrop, pick.id);
-    else if (d.poster) setHeroBg(d.poster, pick.id);
+    if (d.backdrop) setHeroBg(d.backdrop, pick.id, false);
+    else if (d.poster) setHeroBg(d.poster, pick.id, true);
     const newMetaBits = [
       d.year || pick.year,
       d.us_cert || null,
-      (d.rating || pick.rating) ? `★ ${Number(d.rating || pick.rating).toFixed(1)}` : null,
+      (!kidProfile && (d.rating || pick.rating)) ? `★ ${Number(d.rating || pick.rating).toFixed(1)}` : null,
       d.runtime ? `${d.runtime} min` : null,
     ].filter(Boolean).join(" · ");
     if (newMetaBits) el.hero.querySelector(".hero-meta").textContent = newMetaBits;
@@ -1943,7 +1954,16 @@ function renderRails() {
         collsInserted = true;
       }
     };
-    for (const r of serverHome.rails) {
+    // Phone "calm Home" rules (KNf.calmRails), then Live now right after the head rails.
+    const HEAD_RAILS = new Set(["Continue Watching", "__rail-new-episodes", "__rail-now-on-khouch"]);
+    let liveNowDone = false;
+    const placeLiveNow = () => {
+      if (liveNowDone) return;
+      liveNowDone = true;
+      const ln = mode === "movie" && typeof homeLiveRail === "function" ? homeLiveRail() : null;
+      if (ln) el.rails.appendChild(ln);
+    };
+    for (const r of KNf.calmRails(serverHome.rails)) {
       let items = gate(r.items || []);
       // "Seen it, not now" — only meaningful on the recommendation rail
       // (r.snoozable), and unlike thumbs-down's `gate()` above, this is
@@ -1958,6 +1978,7 @@ function renderRails() {
         }
       }
       if (!items.length) continue;
+      if (!HEAD_RAILS.has(r.category_id) && !HEAD_RAILS.has(r.title)) placeLiveNow();
       maybeCollections();
       el.rails.appendChild(renderRail({
         title: r.title,
@@ -1974,6 +1995,7 @@ function renderRails() {
       }));
       railsShown++;
     }
+    placeLiveNow();
     // Not more rails than the slot: collections go last.
     if (colls.length && !collsInserted) el.rails.appendChild(renderCollectionsRail(serverHome.collections));
     return;
@@ -6320,20 +6342,15 @@ async function openSeries(s) {
       opt.textContent = `Season ${sn} · ${episodesByS[sn].length} ep`;
       el.seriesSeasonSelect.appendChild(opt);
     }
-    const last = state.lastEpisode[s.id];
-    const initial = last && seasonNums.includes(String(last.season))
-      ? String(last.season)
-      : seasonNums[0];
-    el.seriesSeasonSelect.value = initial;
-    renderSeriesEpisodes(s, d, initial);
-
     const pick = pickResumeOrFirstEpisode(s, d);
+    const initial = pick && seasonNums.includes(String(pick.sn)) ? String(pick.sn) : seasonNums[0];
+    el.seriesSeasonSelect.value = initial;
+    el.seriesEpisodes.dataset.continueId = pick ? String(pick.ep.id) : "";
+    delete el.seriesEpisodes.dataset.continueScrolled;
+    renderSeriesEpisodes(s, d, initial);
     if (pick) {
-      const isResume = !!last;
-      const label = `S${String(pick.sn).padStart(2, "0")}E${String(pick.ep.episode_num).padStart(2, "0")}`;
-      el.seriesPlayBtn.innerHTML = isResume
-        ? `▸ Resume <span class="play-sub">${escapeHtml(label)}</span>`
-        : `▸ Play <span class="play-sub">${escapeHtml(label)}</span>`;
+      const { verb, tag } = continueLabel(pick);
+      el.seriesPlayBtn.innerHTML = `▸ ${verb} <span class="play-sub">${escapeHtml(tag)}</span>`;
     }
   } catch (e) {
     el.seriesEpisodes.innerHTML = `<div class="empty">Failed to load: ${escapeHtml(e.message)}</div>`;
@@ -6426,18 +6443,15 @@ async function openDiskSeriesGroup(s) {
       opt.textContent = `Season ${sn} · ${episodes[sn].length} ep`;
       el.seriesSeasonSelect.appendChild(opt);
     }
-    const lastEp = state.lastEpisode[s.id];
-    const initial = lastEp && seasonNums.includes(String(lastEp.season)) ? String(lastEp.season) : seasonNums[0];
+    const pick = pickResumeOrFirstEpisode(s, d, "disk");
+    const initial = pick && seasonNums.includes(String(pick.sn)) ? String(pick.sn) : seasonNums[0];
     el.seriesSeasonSelect.value = initial;
+    el.seriesEpisodes.dataset.continueId = pick ? String(pick.ep.id) : "";
+    delete el.seriesEpisodes.dataset.continueScrolled;
     renderDiskSeriesEpisodes(s, d, initial);
-
-    const pick = pickResumeOrFirstEpisode(s, d);
     if (pick) {
-      const isResume = !!lastEp;
-      const label = `S${String(pick.sn).padStart(2, "0")}E${String(pick.ep.episode_num).padStart(2, "0")}`;
-      el.seriesPlayBtn.innerHTML = isResume
-        ? `▸ Resume <span class="play-sub">${escapeHtml(label)}</span>`
-        : `▸ Play <span class="play-sub">${escapeHtml(label)}</span>`;
+      const { verb, tag } = continueLabel(pick);
+      el.seriesPlayBtn.innerHTML = `▸ ${verb} <span class="play-sub">${escapeHtml(tag)}</span>`;
     }
   } catch (e) {
     el.seriesEpisodes.innerHTML = `<div class="empty">Failed to load: ${escapeHtml(e.message)}</div>`;
@@ -7178,20 +7192,18 @@ function hideUpNext() {
   if (el.playerUpnext) el.playerUpnext.hidden = true;
 }
 
-function pickResumeOrFirstEpisode(seriesItem, info) {
-  const episodesByS = info.episodes || {};
-  const seasonNums = Object.keys(episodesByS).sort((a, b) => Number(a) - Number(b));
-  if (!seasonNums.length) return null;
-  // Resume the last-watched episode if it still exists; otherwise the
-  // first episode of the first season.
-  const last = state.lastEpisode[seriesItem.id];
-  if (last) {
-    const list = episodesByS[String(last.season)];
-    const ep = list && list.find(e => String(e.id) === String(last.episode_id));
-    if (ep) return { ep, sn: String(last.season) };
-  }
-  const firstSn = seasonNums[0];
-  return { ep: episodesByS[firstSn][0], sn: firstSn };
+function pickResumeOrFirstEpisode(seriesItem, info, mode = "series") {
+  const r = KNf.seriesNextUp(info.episodes || {}, state.lastEpisode[seriesItem.id], (id) => state.progress[`${mode}:${id}`],
+    (x) => Number(x.ep.info?.duration_secs || x.ep.duration_secs || 0) || (Number(x.ep.runtime_mins || 0) * 60) || null);
+  if (!r) return null;
+  return { ep: r.ep, sn: r.sn, season: r.season, num: r.num, resume: r.resume, history: r.history, pos: r.pos };
+}
+// Primary-button label: "Resume S2:E5" (saved position), "Continue S2:E6" (next after what was watched),
+// "Play S1:E1" (no history).
+function continueLabel(pick) {
+  const tag = `S${pick.season}:E${pick.num}`;
+  const verb = pick.resume ? "Resume" : (pick.history ? "Continue" : "Play");
+  return { verb, tag };
 }
 
 function renderSeriesEpisodes(seriesItem, info, sn, onPlay = playEpisode) {
@@ -7222,7 +7234,8 @@ function renderSeriesEpisodes(seriesItem, info, sn, onPlay = playEpisode) {
     const epEl = document.createElement("div");
     epEl.className = "episode"
       + (state.watched.has(String(ep.id)) ? " watched" : "")
-      + (String(ep.id) === playingId ? " playing" : "");
+      + (String(ep.id) === playingId ? " playing" : "")
+      + (String(ep.id) === el.seriesEpisodes.dataset.continueId ? " is-continue" : "");
     epEl.innerHTML = `
       <div class="ep-num">${escapeHtml(String(ep.episode_num))}</div>
       <div class="ep-thumb">
@@ -7249,6 +7262,12 @@ function renderSeriesEpisodes(seriesItem, info, sn, onPlay = playEpisode) {
     frag.appendChild(epEl);
   }
   el.seriesEpisodes.appendChild(frag);
+  // Bring the continue episode into view once per detail open.
+  const cont = el.seriesEpisodes.querySelector(".episode.is-continue");
+  if (cont && el.seriesEpisodes.dataset.continueScrolled !== el.seriesEpisodes.dataset.continueId) {
+    el.seriesEpisodes.dataset.continueScrolled = el.seriesEpisodes.dataset.continueId;
+    requestAnimationFrame(() => cont.scrollIntoView({ block: "center" }));
+  }
 
   // /api/episodes (#6): server still + this profile's per-episode
   // progress / watched. Fetched once per detail open (openSeries /
@@ -8895,7 +8914,7 @@ el.seriesPlayBtn.onclick = () => {
     return;
   }
   if (state.openDiskSeries && state.openDiskSeriesData) {
-    const pick = pickResumeOrFirstEpisode(state.openDiskSeries, state.openDiskSeriesData);
+    const pick = pickResumeOrFirstEpisode(state.openDiskSeries, state.openDiskSeriesData, "disk");
     if (pick) playDiskEpisode(state.openDiskSeries, pick.ep, pick.sn);
     return;
   }

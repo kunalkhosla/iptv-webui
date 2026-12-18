@@ -62,7 +62,7 @@ async function playQueueEntry(e) {
     await waitFor(() => state.openDiskSeriesData);
     const data = state.openDiskSeriesData;
     const hit = data && findEpisode(data, e.season, e.episode);
-    const pick = hit || (data && pickResumeOrFirstEpisode(state.openDiskSeries, data));
+    const pick = hit || (data && pickResumeOrFirstEpisode(state.openDiskSeries, data, "disk"));
     if (pick) playDiskEpisode(t, hit ? hit.ep : pick.ep, hit ? hit.sn : pick.sn);
     return;
   }

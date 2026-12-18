@@ -189,3 +189,55 @@ test("web wiring: season overview + episode expander", () => {
   assert.match(APP, /applyEpisodeInfo\(node, ep\)/);
   assert.match(APP, /map\.seasonInfo\.set\(/);
 });
+
+test("calmRails: dedupes New for you, drops Tonight's pick and For You, caps themed rails", () => {
+  const r = (category_id, title, ids) => ({ category_id, title, items: ids.map((id) => ({ id })) });
+  const rails = [
+    r("__rail-new-episodes", "New episodes", [1]),
+    r("__rail-weekly-picks", "Weekly picks for you", [1, 2, 3]),
+    r("__rail-new-for-you", "New for you", [2, 4]),
+    r(null, "Tonight's pick", [9]),
+    r(null, "For You", [8]),
+    r("__rail-top10", "Top 10", [5]),
+    r("__rail-shelf-a", "Shelf A", [6]),
+    r("__rail-shelf-b", "Shelf B", [7]),
+    r("__rail-surround", "Surround", [10]),
+    r("10", "EN | Movies", [11]), r("11", "b", [12]), r("12", "c", [13]), r("13", "d", [14]),
+  ];
+  const out = NF.calmRails(rails);
+  const titles = out.map((x) => x.title);
+  assert.deepEqual(out.find((x) => x.title === "New for you").items.map((s) => s.id), [4]);
+  assert.ok(!titles.includes("Tonight's pick") && !titles.includes("For You"));
+  assert.deepEqual(titles.filter((t) => /Shelf|Top 10|Surround/.test(t)), ["Top 10", "Shelf A", "Shelf B"].filter((t) => ["Shelf A", "Shelf B"].includes(t)));
+  assert.equal(out.filter((x) => /^\d+$/.test(x.category_id || "")).length, 3);
+  // No Weekly picks, no New for you: Tonight's pick and For You stay.
+  const bare = NF.calmRails([r(null, "Tonight's pick", [1]), r(null, "For You", [2])]);
+  assert.equal(bare.length, 2);
+  // New for you fully covered by Weekly picks disappears and does not suppress For You.
+  const cov = NF.calmRails([r("__rail-weekly-picks", "W", [1]), r("__rail-new-for-you", "N", [1]), r(null, "For You", [2])]);
+  assert.deepEqual(cov.map((x) => x.title), ["W"]);
+});
+
+test("seriesNextUp: newest watched wins, finished moves on across seasons, no history starts at the first", () => {
+  const ep = (id, n) => ({ id: String(id), episode_num: n });
+  const eps = { 1: [ep(11, 1), ep(12, 2)], 2: [ep(21, 1), ep(22, 2)] };
+  const prog = (m) => (id) => m[id];
+  // no history
+  let r = NF.seriesNextUp(eps, undefined, prog({}));
+  assert.deepEqual([r.id, r.resume, r.history], ["11", false, false]);
+  // pointer at 21 with a saved position: resume it
+  r = NF.seriesNextUp(eps, { season: 2, episode_id: 21, when: 1000 }, prog({ 21: { p: 300, d: 1000, t: 1000 } }));
+  assert.deepEqual([r.id, r.resume, r.pos], ["21", true, 300]);
+  // pointer episode 90%+ done: next one in order, across the season boundary
+  r = NF.seriesNextUp(eps, { season: 1, episode_id: 12, when: 1000 }, prog({ 12: { p: 950, d: 1000, t: 1000 } }));
+  assert.deepEqual([r.id, r.season, r.num, r.resume], ["21", 2, 1, false]);
+  // a more recently stamped position elsewhere beats an older pointer
+  r = NF.seriesNextUp(eps, { season: 1, episode_id: 11, when: 500 }, prog({ 22: { p: 100, d: 1000, t: 900 } }));
+  assert.equal(r.id, "22");
+  // pointer marked done after the last episode wraps to the first
+  r = NF.seriesNextUp(eps, { season: 2, episode_id: 22, done: true, when: 1 }, prog({}));
+  assert.equal(r.id, "11");
+  // an unstamped pointer counts as newest
+  r = NF.seriesNextUp(eps, { season: 1, episode_id: 11 }, prog({ 22: { p: 100, d: 1000, t: 9e12 } }));
+  assert.equal(r.id, "11");
+});

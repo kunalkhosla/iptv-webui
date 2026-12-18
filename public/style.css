@@ -456,14 +456,15 @@ main {
      focus upward shows the most-interesting content. */
   background-position: center 30%;
   background-size: cover;
-  filter: brightness(0.55);
+  filter: brightness(0.72);
   transform: scale(1.05);
 }
+#hero .hero-bg.is-poster { filter: blur(26px) brightness(0.6) saturate(1.1); transform: scale(1.25); background-position: center; }
 #hero .hero-fade {
   position: absolute; inset: 0;
   background:
-    linear-gradient(180deg, rgba(11,13,16,0) 0%, rgba(11,13,16,0.8) 75%, var(--bg) 100%),
-    linear-gradient(90deg, rgba(11,13,16,0.85) 0%, rgba(11,13,16,0.4) 50%, rgba(11,13,16,0) 100%);
+    linear-gradient(180deg, rgba(23,21,19,0) 0%, rgba(23,21,19,0.8) 75%, var(--bg) 100%),
+    linear-gradient(90deg, rgba(23,21,19,0.85) 0%, rgba(23,21,19,0.4) 50%, rgba(23,21,19,0) 100%);
 }
 #hero .hero-body {
   position: relative;
@@ -1090,7 +1091,7 @@ main {
   position: absolute;
   top: 0; bottom: 0;
   width: 2px;
-  background: var(--danger);
+  background: var(--accent);
   z-index: 2;
   pointer-events: none;
 }
@@ -1100,7 +1101,7 @@ main {
   left: -4px; top: -2px;
   width: 10px; height: 10px;
   border-radius: 50%;
-  background: var(--danger);
+  background: var(--accent);
 }
 
 /* --- Live remote (overlay during live playback) ------------------------
@@ -4420,3 +4421,34 @@ button.sp-row:hover { background: var(--bg-3); border-color: var(--line); }
 #player-dvr #dvr-live { background: var(--accent); color: var(--on-accent); }
 #player-dvr input[type=range] { flex: 1 1 160px; accent-color: var(--accent); }
 #dvr-when { font: 600 12px var(--font-body); color: var(--fg-dim); min-width: 56px; }
+
+/* Live now rail: channel chips, name only */
+.live-now-track { display: flex; gap: 10px; overflow-x: auto; padding: 4px 32px 8px; scrollbar-width: none; }
+.live-now-track::-webkit-scrollbar { display: none; }
+.live-chip { flex: none; display: inline-flex; align-items: center; gap: 9px; padding: 12px 18px; border-radius: 999px; background: var(--bg-2); border: 1px solid var(--line); color: var(--fg); font: 600 13.5px/1 var(--font-body); white-space: nowrap; max-width: 260px; }
+.live-chip:hover, .live-chip:focus-visible { background: var(--bg-3); border-color: var(--accent); }
+.live-chip-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+.live-chip-name { overflow: hidden; text-overflow: ellipsis; }
+.home-sports-chip { color: var(--accent-ink); border-color: rgba(var(--accent-rgb), .45); }
+@media (max-width: 720px) { .live-now-track { padding: 4px 16px 8px; } }
+
+/* The episode the main button will play */
+.episode.is-continue { background: rgba(var(--accent-rgb), .1); box-shadow: inset 3px 0 0 var(--accent); }
+.episode.is-continue::before { content: "Up next"; position: absolute; top: 8px; right: 10px; font: 400 14px/1 var(--font-display); letter-spacing: .1em; text-transform: uppercase; color: var(--accent-ink); }
+.episode { position: relative; }
+/* AI picks already answered the query: no "No results" line under them */
+#search-ai:has(.ask-results > *) ~ #search-all-results .empty { display: none; }
+
+#live-seg:not([hidden]) + h2 { display: none; }
+/* Guide toolbar: one pill style for every action */
+.guide-toolbar { gap: 8px; padding-top: 10px; padding-bottom: 10px; }
+#guide-matches-btn, #guide-recordings-btn, #guide-reminders-btn, #guide-top-btn {
+  height: 32px; padding: 0 14px; border-radius: 999px; font: 600 12.5px/1 var(--font-body); letter-spacing: .02em;
+  background: var(--bg-2); border: 1px solid var(--line); color: var(--fg); display: inline-flex; align-items: center; gap: 6px;
+}
+#guide-matches-btn:hover, #guide-recordings-btn:hover, #guide-reminders-btn:hover, #guide-top-btn:hover { background: var(--bg-3); border-color: var(--accent); color: var(--fg); }
+#guide-matches-btn:focus-visible, #guide-recordings-btn:focus-visible, #guide-reminders-btn:focus-visible, #guide-top-btn:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+
+/* Kid profiles: certificate badges only (no star ratings, no AI verdicts, no match / record tools). */
+.kid-profile .rating-badge, .kid-profile .meta-rating, .kid-profile #series-worth-btn, .kid-profile #series-worth,
+.kid-profile #guide-matches-btn, .kid-profile #guide-recordings-btn, .kid-profile #search-ask { display: none !important; }

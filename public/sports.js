@@ -36,8 +36,11 @@ function sportsTile(m, { onOpen } = {}) {
 const SPORT_ORDER = ["soccer", "cricket", "football", "basketball", "baseball", "tennis"];
 const SPORT_MORE = ["rugby", "racing", "golf", "hockey", "combat", "other"];
 const SPORT_NAME = { soccer: "Soccer", cricket: "Cricket", football: "Football", basketball: "Basketball", baseball: "Baseball", tennis: "Tennis", rugby: "Rugby", racing: "Racing", golf: "Golf", hockey: "Hockey", combat: "Boxing / UFC", other: "Other" };
-function paintSportsStrips() { if (_hubShown()) paintSportsHub(); }
-function renderSportsStrips() { refreshSports(false); }
+function paintSportsStrips() {
+  const seg = document.getElementById("live-seg");
+  if (seg) { const ok = !(state.activeProfile && state.activeProfile.kidsBirthYear) && !(_sports && !_sports.available); seg.hidden = !ok; if (!ok && _hubShown()) setLiveSeg("channels"); }
+  if (_hubShown()) paintSportsHub(); if (typeof paintHomeSportsChip === "function") paintHomeSportsChip(); }
+function renderSportsStrips() { paintSportsStrips(); refreshSports(false); }
 
 let _hubChip = (() => { try { return localStorage.getItem("khouch_sports_chip") || "now"; } catch { return "now"; } })();
 let _hubOpen = new Set(); // expanded "Later" / "Show all" blocks
@@ -169,7 +172,7 @@ function ensureLiveSeg() {
     b.onclick = () => setLiveSeg(k);
     seg.append(b);
   }
-  h2.replaceWith(seg);
+  h2.replaceWith(seg, h2);
   const old = document.getElementById("guide-sports-btn"); if (old) old.remove();
   const hub = xEl("div", "sports-hub"); hub.id = "sports-hub";
   g.insertBefore(hub, g.querySelector(".guide-tabs"));

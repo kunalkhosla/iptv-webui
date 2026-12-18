@@ -243,6 +243,99 @@
     return Math.max(0, t);
   }
 
+  // ---- Calm Home (phone/TV parity: HomeMix.calm) ---------------------------
+  // New for you drops titles already in Weekly picks; Tonight's pick goes when Weekly picks
+  // exists; For You is only the fallback when neither has anything; at most CALM_EXPLORE_CAP
+  // themed / curated rails (shelves first, then Top 10 / mood / surround, then panel
+  // categories as the last filler). Everything else (Continue, New episodes, Now on Khouch,
+  // Recently watched, trailers, Watch Later, Favorites, Weekly picks) always stays.
+  const CALM_EXPLORE_CAP = 2;
+  const CALM_CATEGORY_CAP = 3;
+  function calmRails(rails) {
+    const list = Array.isArray(rails) ? rails : [];
+    const id = (r) => String(r && r.category_id || "");
+    const weekly = list.find((r) => id(r) === "__rail-weekly-picks");
+    const hasWeekly = !!(weekly && (weekly.items || []).length);
+    const weeklyIds = new Set(hasWeekly ? weekly.items.map((s) => s.id) : []);
+    const nfyIdx = list.findIndex((r) => id(r) === "__rail-new-for-you");
+    let hasNfy = false;
+    const out = [];
+    list.forEach((r, i) => {
+      if (id(r) === "__rail-new-for-you") {
+        const items = (r.items || []).filter((s) => !weeklyIds.has(s.id));
+        if (!items.length) return;
+        hasNfy = true;
+        out.push({ ...r, items, total: items.length });
+        return;
+      }
+      out.push(r);
+    });
+    const themedRank = (r) => {
+      const c = id(r);
+      if (c.startsWith("__rail-shelf-") || c === "__rail-hidden-gems") return 1;
+      if (c === "__rail-top10" || c === "__rail-family" || c === "__rail-surround" || c.startsWith("__rail-list-")) return 2;
+      return 0;
+    };
+    const isCategory = (r) => /^\d+$/.test(id(r));
+    const keepThemed = new Set(out.filter((r) => themedRank(r)).sort((a, b) => themedRank(a) - themedRank(b) || out.indexOf(a) - out.indexOf(b)).slice(0, CALM_EXPLORE_CAP));
+    const keepCats = new Set(out.filter(isCategory).slice(0, CALM_CATEGORY_CAP));
+    return out.filter((r) => {
+      if (r.title === "Tonight's pick") return !hasWeekly;
+      if (r.title === "For You") return !hasWeekly && !hasNfy;
+      if (themedRank(r)) return keepThemed.has(r);
+      if (isCategory(r)) return keepCats.has(r);
+      return true;
+    });
+  }
+
+  // ---- Series "next up" (port of core SeriesEpisodes.nextUp) -----------------
+  // The primary button plays the MOST RECENTLY WATCHED episode, never "the first unfinished":
+  // candidates are the server continue pointer (`last` = {season, episode_id, when, done}) and every
+  // episode with a saved position (stamped by its `t`); the newest wins, an unstamped pointer
+  // counts as newest. 90%+ played, or a pointer marked done, moves to the next episode across
+  // seasons (after the last: back to the first). progressOf(id) -> {p, d, t} | undefined.
+  const WATCHED_FRACTION = 0.9;
+  const RESUME_MIN_SECONDS = 5;
+  function orderedEpisodes(episodesByS) {
+    const keys = Object.keys(episodesByS || {}).filter((k) => Number.isFinite(parseInt(k, 10)));
+    keys.sort((a, b) => { const x = parseInt(a, 10), y = parseInt(b, 10); return (x === 0) - (y === 0) || x - y; });
+    const out = [];
+    for (const k of keys) {
+      const list = (episodesByS[k] || []).map((e, i) => ({ e, i })).filter((x) => /^\d+$/.test(String(x.e && x.e.id).trim()));
+      list.sort((a, b) => ((Number.isFinite(parseInt(a.e.episode_num, 10)) ? parseInt(a.e.episode_num, 10) : 1e9) - (Number.isFinite(parseInt(b.e.episode_num, 10)) ? parseInt(b.e.episode_num, 10) : 1e9)) || a.i - b.i);
+      for (const { e, i } of list) out.push({ season: parseInt(k, 10), sn: k, num: Number.isFinite(parseInt(e.episode_num, 10)) ? parseInt(e.episode_num, 10) : i + 1, ep: e, id: String(e.id) });
+    }
+    return out;
+  }
+  function seriesNextUp(episodesByS, last, progressOf, durationOf) {
+    const eps = orderedEpisodes(episodesByS);
+    if (!eps.length) return null;
+    const dur = durationOf || (() => null);
+    const frac = (p, d0) => { if (!p || !(p.p > RESUME_MIN_SECONDS)) return null; const d = p.d > 0 ? p.d : (d0 > 0 ? d0 : 0); return d ? Math.min(1, p.p / d) : null; };
+    const done = (p, d0) => (frac(p, d0) || 0) >= WATCHED_FRACTION;
+    const hasResume = (p, d0) => !!p && p.p > RESUME_MIN_SECONDS && !done(p, d0);
+    const result = (x, history) => { const p = progressOf(x.id); const r = hasResume(p, dur(x)); return { ...x, resume: r, pos: r ? p.p : null, history }; };
+    const ptrId = last && last.episode_id != null ? String(last.episode_id) : null;
+    const pointerAt = ptrId == null ? -1 : eps.findIndex((x) => x.id === ptrId);
+    let at = pointerAt;
+    let atT = -1;
+    if (pointerAt >= 0) {
+      const when = Number(last.when);
+      atT = Number.isFinite(when) && when > 0 ? Math.max(when, (progressOf(eps[pointerAt].id) || {}).t || 0) : Number.MAX_SAFE_INTEGER;
+    }
+    eps.forEach((x, i) => {
+      if (i === pointerAt) return;
+      const p = progressOf(x.id);
+      if (p && p.p > RESUME_MIN_SECONDS && (p.t || 0) > atT) { at = i; atT = p.t || 0; }
+    });
+    if (at < 0) return result(eps[0], false);
+    const cur = eps[at];
+    if (done(progressOf(cur.id), dur(cur)) || (at === pointerAt && !!(last && last.done))) {
+      return result(eps[at + 1] || eps[0], true);
+    }
+    return result(cur, true);
+  }
+
   // ---- Richer episode rows (/api/episodes, docs/NETFLIX_FEATURES.md #6) ---
   // "52m" (or "1h 5m"), from runtime_mins, else duration_secs.
   function episodeRuntime(ep) {
@@ -271,7 +364,7 @@
     TITLE_CARD_PALETTE, displayTitle, paletteIndex, titleCardColors, javaHash,
     PREVIEW_FAIL_RETRY_MS, previewAllowed, previewUrlFor,
     SEEK_STEP_SEC, VOLUME_STEP, playerKeyAction, keySeekTarget,
-    episodeRuntime, episodeCredits,
+    episodeRuntime, episodeCredits, calmRails, CALM_EXPLORE_CAP, seriesNextUp, orderedEpisodes,
   };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.KNf = api;

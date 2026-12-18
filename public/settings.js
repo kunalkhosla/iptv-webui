@@ -89,15 +89,15 @@
     );
     group("Live TV",
       legacyVisible("cycle-epg-window") && linkRow("Guide forward window", "Cycles 3 / 6 / 12 hours", "cycle-epg-window", document.getElementById("settings-epg-window-label")?.textContent || ""),
-      legacyVisible("toggle-remote") && toggleRow("Channel remote", "Up / down to change channel while watching", () => !!state.remoteEnabled, () => { toggleRemoteEnabled(); }),
-      legacyVisible("match-alerts") && linkRow("Match alerts", "Teams and events to follow", "match-alerts"),
+      !kid && legacyVisible("toggle-remote") && toggleRow("Channel remote", "Up / down to change channel while watching", () => !!state.remoteEnabled, () => { toggleRemoteEnabled(); }),
+      !kid && legacyVisible("match-alerts") && linkRow("Match alerts", "Teams and events to follow", "match-alerts"),
     );
     group("Profile",
       legacyVisible("switch-profile") && linkRow("Switch profile", "", "switch-profile", state.activeProfile?.nick || ""),
-      legacyVisible("set-pin") && linkRow("Set a PIN", "Keep kids out of adult profiles", "set-pin"),
+      !kid && legacyVisible("set-pin") && linkRow("Set a PIN", "Keep kids out of adult profiles", "set-pin"),
       legacyVisible("logout") && linkRow("Sign out", "", "logout"),
     );
-    group("Server",
+    if (!kid) group("Server",
       legacyVisible("panel-config") && linkRow("Panel credentials", "", "panel-config"),
       legacyVisible("invite-friend") && linkRow("Invite a friend", "", "invite-friend"),
       legacyVisible("disk-config") && linkRow("Local media folder", "", "disk-config"),
