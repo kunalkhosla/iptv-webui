@@ -4,6 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta name="referrer" content="no-referrer" />
+<meta name="theme-color" content="#171513" />
 <title>Khouch Potato</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
@@ -22,6 +23,7 @@
 <script defer src="/rescue-logic.js"></script>
 <script defer src="/pause-keepalive.js"></script>
 <script defer src="/app.js"></script>
+<script defer src="/player-ui.js"></script>
 <script defer src="/extras.js"></script>
 <script defer src="/sports.js"></script>
 <script defer src="/history.js"></script>
@@ -38,12 +40,12 @@
     <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
       <!-- Brand tile: couch + play in --bg on a rounded --accent square (same drawing as
            favicon.svg and the Android brand_mark). -->
-      <rect width="64" height="64" rx="15" fill="#F08245"/>
-      <path d="M12,42 v-10 a5,5 0 0 1 5,-5 h2 a4,4 0 0 1 4,4 v3 h18 v-3 a4,4 0 0 1 4,-4 h2 a5,5 0 0 1 5,5 v10 z" fill="#0D1124"/>
-      <path d="M15,42 h34 a2,2 0 0 1 0,4 h-34 a2,2 0 0 1 0,-4 z" fill="#0D1124"/>
-      <path d="M17.5,46 a1.5,1.5 0 0 1 1.5,1.5 v2 a1.5,1.5 0 0 1 -3,0 v-2 a1.5,1.5 0 0 1 1.5,-1.5 z" fill="#0D1124"/>
-      <path d="M46.5,46 a1.5,1.5 0 0 1 1.5,1.5 v2 a1.5,1.5 0 0 1 -3,0 v-2 a1.5,1.5 0 0 1 1.5,-1.5 z" fill="#0D1124"/>
-      <path d="M29,22 l9,5 l-9,5 z" fill="#0D1124"/>
+      <rect width="64" height="64" rx="15" fill="#D9A04E"/>
+      <path d="M12,42 v-10 a5,5 0 0 1 5,-5 h2 a4,4 0 0 1 4,4 v3 h18 v-3 a4,4 0 0 1 4,-4 h2 a5,5 0 0 1 5,5 v10 z" fill="#171513"/>
+      <path d="M15,42 h34 a2,2 0 0 1 0,4 h-34 a2,2 0 0 1 0,-4 z" fill="#171513"/>
+      <path d="M17.5,46 a1.5,1.5 0 0 1 1.5,1.5 v2 a1.5,1.5 0 0 1 -3,0 v-2 a1.5,1.5 0 0 1 1.5,-1.5 z" fill="#171513"/>
+      <path d="M46.5,46 a1.5,1.5 0 0 1 1.5,1.5 v2 a1.5,1.5 0 0 1 -3,0 v-2 a1.5,1.5 0 0 1 1.5,-1.5 z" fill="#171513"/>
+      <path d="M29,22 l9,5 l-9,5 z" fill="#171513"/>
     </svg>
     <span class="brand-text"><span class="brand-name">KHOUCH</span></span>
   </div>
@@ -296,15 +298,32 @@
     </div>
     <div id="player-overlay">
       <div id="player-scrim"></div>
-      <div id="player-scrub-wrap">
-        <div id="player-trickplay" hidden aria-hidden="true"><img alt=""><span></span></div>
-        <div id="player-scrub-track">
-          <div id="player-scrub-buffered"></div>
-          <div id="player-scrub-fill"></div>
-          <div id="player-scrub-thumb"></div>
+      <div class="player-top">
+        <button id="player-close" class="pbtn" aria-label="Close player" title="Close (Esc)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <div class="player-heading"><span id="player-title"></span></div>
+        <div class="player-top-actions">
+          <button id="player-favorite" class="pbtn" title="Favorite this item" aria-label="Favorite"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.2l2.3 4.8 5.2.7-3.8 3.6.9 5.2-4.6-2.5-4.6 2.5.9-5.2L4.5 9.7l5.2-.7z"/></svg></button>
+          <button id="player-mylist" class="pbtn" title="Add to Watch Later" aria-label="Watch Later"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path class="i-plus" d="M12 5v14M5 12h14"/><path class="i-check" d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+          <button id="player-queue" class="pbtn" type="button" title="Play queue" aria-label="Play queue" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h12M4 12h12M4 17h7M18 14v6l4-3z"/></svg></button>
+          <button id="player-details" class="pbtn" type="button" title="More details" aria-label="More details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.8v.1"/></svg></button>
+          <button id="player-remote" class="pbtn" title="Channel remote (up/down)" aria-label="Channel remote" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="3"/><path d="M12 7.5v.1M10 12h4M12 10v4"/></svg></button>
+          <button id="player-record" class="pbtn" title="Record this programme" aria-label="Record this programme" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle class="fill" cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="8.5"/></svg></button>
+          <button id="player-cc" class="pbtn" title="Subtitles (c)" aria-label="Subtitles" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5.5" width="18" height="13" rx="3"/><path d="M10.2 10.2a2.2 2.2 0 1 0 0 3.6M16.4 10.2a2.2 2.2 0 1 0 0 3.6"/></svg></button>
+          <span class="player-tracks-wrap">
+            <button id="player-tracks" class="pbtn" title="Audio and subtitles" aria-label="Audio and subtitles" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6M8 6v12M12 3.5v17M16 7v10M20 10v4"/></svg></button>
+            <div id="player-tracks-menu" hidden></div>
+          </span>
+          <button id="player-audio" class="pbtn pill" title="Audio track" hidden>Audio</button>
+          <button id="player-speed" class="pbtn pill" type="button" title="Playback speed (, .)" hidden>1x</button>
+          <button id="player-quality" class="pbtn pill" title="Video quality">Auto</button>
+          <button id="player-alt" class="pbtn pill" title="Try HLS variant">HLS</button>
+          <button id="cast-here" class="pbtn" title="Cast" aria-label="Cast"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v11a1.5 1.5 0 0 1-1.5 1.5H14M4 13a6 6 0 0 1 6 6M4 17a2 2 0 0 1 2 2M4 19h.01"/></svg></button>
         </div>
-        <span id="player-time"></span>
-        <span id="player-live-badge" hidden>● LIVE</span>
+      </div>
+      <div class="player-center">
+        <button id="player-back10" class="pbtn skip10" type="button" aria-label="Back 10 seconds" title="Back 10 s (j)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.3-5.4M4.5 4.5v3.4h3.4"/><text x="12" y="15.2" class="ico-t" text-anchor="middle">10</text></svg></button>
+        <button id="player-playpause" class="pbtn big" aria-label="Play or pause" title="Play / pause (space)"><span class="i-play"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M8.5 5.8v12.4a.8.8 0 0 0 1.2.7l10-6.2a.8.8 0 0 0 0-1.4l-10-6.2a.8.8 0 0 0-1.2.7z"/></svg></span><span class="i-pause"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect class="fill" x="6.5" y="5" width="3.8" height="14" rx="1.2"/><rect class="fill" x="13.7" y="5" width="3.8" height="14" rx="1.2"/></svg></span></button>
+        <button id="player-fwd10" class="pbtn skip10" type="button" aria-label="Forward 10 seconds" title="Forward 10 s (l)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.3-5.4M19.5 4.5v3.4h-3.4"/><text x="12" y="15.2" class="ico-t" text-anchor="middle">10</text></svg></button>
       </div>
       <div id="player-dvr" hidden>
         <button id="dvr-startover" type="button">Start over</button>
@@ -317,29 +336,26 @@
         <button id="dvr-earlier" type="button">Earlier</button>
         <button id="dvr-live" type="button">Go live</button>
       </div>
-      <div class="player-bar">
-        <button id="player-playpause" aria-label="Play/Pause">▶</button>
-        <span id="player-title"></span>
-        <button id="player-favorite" title="Favorite this item" aria-label="Favorite">★</button>
-        <button id="player-mylist" title="Add to Watch Later" aria-label="Watch Later">+</button>
-        <button id="player-queue" type="button" title="Play queue" hidden>Queue</button>
-        <button id="player-details" type="button" title="More details" aria-label="More details">Info</button>
-        <button id="player-cc" title="Subtitles" hidden>CC</button>
-        <span class="player-tracks-wrap">
-          <button id="player-tracks" title="Audio & subtitles" aria-label="Audio and subtitles" hidden>Audio</button>
-          <div id="player-tracks-menu" hidden></div>
-        </span>
-        <button id="player-remote" title="Channel remote (↑/↓)" hidden>Remote</button>
-        <button id="player-record" title="Record this programme" aria-label="Record this programme" hidden>● Rec</button>
-        <button id="player-audio" title="Audio track" hidden>Audio</button>
-        <button id="player-quality" title="Video quality">Auto</button>
-        <button id="player-speed" type="button" title="Playback speed" hidden>1x</button>
-        <button id="player-alt" title="Try HLS variant">HLS</button>
-        <button id="cast-here">Cast</button>
-        <button id="player-theater" title="Theater (large)" aria-label="Theater mode">⤢</button>
-        <button id="player-mini" title="Minimize" aria-label="Minimize">⤡</button>
-        <button id="player-fullscreen" title="Fullscreen" aria-label="Fullscreen">⛶</button>
-        <button id="player-close" aria-label="Close">✕</button>
+      <div class="player-bottom">
+        <div id="player-scrub-wrap">
+          <div id="player-trickplay" hidden aria-hidden="true"><img alt=""><span></span></div>
+          <div id="player-scrub-track" role="slider" aria-label="Seek" tabindex="0">
+            <div id="player-scrub-buffered"></div>
+            <div id="player-scrub-fill"></div>
+            <div id="player-scrub-thumb"></div>
+          </div>
+          <span id="player-time"></span>
+          <span id="player-live-badge" hidden>LIVE</span>
+        </div>
+        <div class="player-bar">
+          <button id="player-mute" class="pbtn" type="button" aria-label="Mute" title="Mute (m)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h3.5L12 18V6L7.5 10z" class="fill"/><path class="i-wave" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.6 7.6 0 0 1 0 11"/><path class="i-mute" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
+          <input id="player-volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+          <span class="player-bar-spacer"></span>
+          <button id="player-pip" class="pbtn" type="button" aria-label="Picture in picture" title="Picture in picture (p)" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><rect class="fill" x="12" y="11.5" width="7" height="5" rx="1.2"/></svg></button>
+          <button id="player-theater" class="pbtn" title="Theater (large)" aria-label="Theater mode"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2.5"/></svg></button>
+          <button id="player-mini" class="pbtn" title="Minimize" aria-label="Minimize"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15v4h4M19 9V5h-4M5 19l5-5M19 5l-5 5"/></svg></button>
+          <button id="player-fullscreen" class="pbtn" title="Fullscreen (f)" aria-label="Fullscreen"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/></svg></button>
+        </div>
       </div>
     </div>
   </div>

@@ -3268,7 +3268,6 @@ function refreshPlayerFavorite() {
     el.playerMylist.hidden = false;
     const inList = state.myList[target.mode].has(target.id);
     el.playerMylist.classList.toggle("on", inList);
-    el.playerMylist.textContent = inList ? "✓" : "+";
     el.playerMylist.title = inList
       ? `Remove from Watch Later (this ${target.label})`
       : `Add to Watch Later (this ${target.label})`;
@@ -8261,8 +8260,8 @@ elPlayPause.addEventListener("click", (e) => {
 });
 
 // Sync play/pause button icon + controls visibility
-el.video.addEventListener("play",  () => { elPlayPause.textContent = "⏸"; showControls(); });
-el.video.addEventListener("pause", () => { elPlayPause.textContent = "▶"; keepControlsVisible(); });
+el.video.addEventListener("play",  () => { el.player.classList.add("is-playing"); showControls(); });
+el.video.addEventListener("pause", () => { el.player.classList.remove("is-playing"); keepControlsVisible(); });
 
 // Pause keep-alive (docs/PAUSE_KEEPALIVE.md): a paused movie / episode / disk
 // title makes no media requests, so without this the server's idle reaper
@@ -9418,7 +9417,7 @@ function playerKeyContext(e, inField) {
     mini: el.player.getAttribute("data-mode") === "mini",
     inField: inField || !!(ae && ae.isContentEditable),
     modifier: e.metaKey || e.ctrlKey || e.altKey,
-    menuOpen: !!(el.playerTracksMenu && !el.playerTracksMenu.hidden) || !el.liveRemote.hidden
+    menuOpen: !!(el.playerTracksMenu && !el.playerTracksMenu.hidden) || !!el.player.querySelector(":scope > .cc-menu") || !el.liveRemote.hidden
       || !el.refineModal.hidden || !el.remindersModal.hidden || !el.notifyModal.hidden || !el.filterModal.hidden || !el.settingsMenu.hidden,
     live: state.playing && state.playing.mode === "live",
     casting: !!state.castSession,
@@ -9482,6 +9481,16 @@ function runPlayerKeyAction(act) {
   if (act.kind === "mute") {
     el.video.muted = !el.video.muted;
     toast(el.video.muted ? "Muted" : "Sound on", 900);
+    return;
+  }
+  if (act.kind === "playpause") { if (el.video.paused) el.video.play(); else el.video.pause(); return; }
+  if (act.kind === "cc") { if (!el.playerCC.hidden) el.playerCC.click(); else if (el.playerTracks && !el.playerTracks.hidden) el.playerTracks.click(); return; }
+  if (act.kind === "pip") { document.dispatchEvent(new CustomEvent("khouch:pip")); return; }
+  if (act.kind === "seekpct") { const d = scrubDurationSecs(); if (d > 0) seekToSecs(d * act.pct); return; }
+  if (act.kind === "step") {
+    // Paused: one frame (1/24 s). Playing: nudge the speed ladder.
+    if (el.video.paused) { el.video.currentTime = Math.max(0, el.video.currentTime + act.dir / 24); return; }
+    document.dispatchEvent(new CustomEvent("khouch:speed-step", { detail: act.dir }));
     return;
   }
   if (act.kind === "fullscreen") {
@@ -9622,7 +9631,7 @@ bootstrap().then(() => {
 });
 
 // ── Playback speed (movies, series, Disk, and live behind the edge) ───
-const SPEEDS = [0.75, 1, 1.25, 1.5];
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const playerSpeedBtn = document.getElementById("player-speed");
 function speedKey(p) {
   if (p.mode === "live") return `live:${p.item.id}`;
@@ -9645,6 +9654,15 @@ function applyPlaybackSpeed() {
   playerSpeedBtn.classList.toggle("on", v !== 1);
   playerSpeedBtn.setAttribute("aria-label", `Playback speed ${speedLabel(v)}`);
 }
+document.addEventListener("khouch:speed-step", (e) => {
+  const p = state.playing;
+  if (!speedAllowed(p)) return;
+  const i = SPEEDS.indexOf(p.speed || 1);
+  const v = SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, (i < 0 ? SPEEDS.indexOf(1) : i) + e.detail))];
+  p.speed = v;
+  applyPlaybackSpeed();
+  toast(speedLabel(v), 900);
+});
 let speedMenuEl = null;
 function closeSpeedMenu() { if (speedMenuEl) { speedMenuEl.remove(); speedMenuEl = null; } }
 playerSpeedBtn.onclick = (e) => {

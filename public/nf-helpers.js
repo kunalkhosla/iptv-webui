@@ -221,7 +221,16 @@
       case "ArrowDown": return c.casting ? null : { kind: "volume", delta: -VOLUME_STEP };
       case "m": case "M": return c.casting ? null : { kind: "mute" };
       case "f": case "F": return { kind: "fullscreen" };
-      default: return null;
+      case "k": case "K": return { kind: "playpause" };
+      case "j": case "J": return c.live || c.casting ? null : { kind: "seek", delta: -SEEK_STEP_SEC };
+      case "l": case "L": return c.live || c.casting ? null : { kind: "seek", delta: SEEK_STEP_SEC };
+      case "c": case "C": return { kind: "cc" };
+      case "p": case "P": return { kind: "pip" };
+      case ",": return c.casting || c.live ? null : { kind: "step", dir: -1 };
+      case ".": return c.casting || c.live ? null : { kind: "step", dir: 1 };
+      default:
+        if (/^[0-9]$/.test(key) && !c.live && !c.casting) return { kind: "seekpct", pct: Number(key) / 10 };
+        return null;
     }
   }
   // Target of a key seek, from the pending target when keys repeat (so 3

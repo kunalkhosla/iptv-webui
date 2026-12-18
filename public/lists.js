@@ -27,7 +27,8 @@ function paintQueueButton() {
   const b = document.getElementById("player-queue");
   if (!b) return;
   b.hidden = !(state.playing && LISTS.queueCount > 0);
-  b.textContent = LISTS.queueCount > 0 ? `Queue ${LISTS.queueCount}` : "Queue";
+  b.dataset.count = LISTS.queueCount > 0 ? String(LISTS.queueCount) : "";
+  b.title = LISTS.queueCount > 0 ? `Play queue (${LISTS.queueCount})` : "Play queue";
 }
 
 // ── Opening and playing a title ─────────────────────────────────────────────

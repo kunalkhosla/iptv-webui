@@ -143,6 +143,16 @@ test("playerKeyAction: arrows seek 10 s, Up/Down volume, m/f, never while typing
   assert.deepEqual(NF.playerKeyAction("m", ctx), { kind: "mute" });
   assert.deepEqual(NF.playerKeyAction("F", ctx), { kind: "fullscreen" });
   assert.equal(NF.playerKeyAction(" ", ctx), null); // space has its own handler
+  assert.deepEqual(NF.playerKeyAction("k", ctx), { kind: "playpause" });
+  assert.deepEqual(NF.playerKeyAction("j", ctx), { kind: "seek", delta: -10 });
+  assert.deepEqual(NF.playerKeyAction("L", ctx), { kind: "seek", delta: 10 });
+  assert.deepEqual(NF.playerKeyAction("c", ctx), { kind: "cc" });
+  assert.deepEqual(NF.playerKeyAction("p", ctx), { kind: "pip" });
+  assert.deepEqual(NF.playerKeyAction(",", ctx), { kind: "step", dir: -1 });
+  assert.deepEqual(NF.playerKeyAction(".", ctx), { kind: "step", dir: 1 });
+  assert.deepEqual(NF.playerKeyAction("5", ctx), { kind: "seekpct", pct: 0.5 });
+  assert.equal(NF.playerKeyAction("5", { ...ctx, live: true }), null);
+  assert.equal(NF.playerKeyAction("j", { ...ctx, casting: true }), null);
   for (const off of [{ inField: true }, { modifier: true }, { mini: true }, { menuOpen: true }, { playerOpen: false }]) {
     assert.equal(NF.playerKeyAction("ArrowRight", { ...ctx, ...off }), null, JSON.stringify(off));
   }
