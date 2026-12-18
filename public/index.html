@@ -32,6 +32,7 @@
 <script defer src="/remote.js"></script>
 <script defer src="/lists.js"></script>
 <script defer src="/details.js"></script>
+<script defer src="/settings.js"></script>
 </head>
 <body>
 <div id="error-banner" hidden role="alert"></div>
@@ -122,8 +123,8 @@
         <span class="settings-hint">Named lists and the play queue</span>
       </button>
       <button class="settings-item" data-action="refine">
-        <span>Refine For You…</span>
-        <span class="settings-hint">Teach your recommendations</span>
+        <span>Teach my taste…</span>
+        <span class="settings-hint">Rate a few titles</span>
       </button>
       <button class="settings-item" data-action="refresh">
         <span>Refresh from panel</span>
@@ -209,7 +210,6 @@
       <div class="guide-toolbar">
         <h2>TV Guide</h2>
         <span class="guide-meta" id="guide-meta"></span>
-        <button id="guide-sports-btn" type="button">Sports hub</button>
         <button id="guide-matches-btn" type="button">Match alerts</button>
         <button id="guide-recordings-btn" type="button">Recordings</button>
         <button id="guide-reminders-btn" type="button" title="My reminders">Reminders<span id="guide-reminders-count" class="rem-count" hidden></span></button>
@@ -382,6 +382,7 @@
           <div class="showcard-actions series-actions">
             <button id="series-play-btn" type="button" class="act-primary series-play-btn">▸ Play</button>
             <button id="series-trailer-btn" type="button" class="act-ghost series-trailer-btn" hidden>▸ Trailer</button>
+            <span class="act-break" aria-hidden="true"></span>
             <button id="series-worth-btn" type="button" class="act-ghost" hidden>Worth it?</button>
             <button id="series-mylist-btn" type="button" class="act-ghost series-mylist-btn" title="Add to Watch Later">+ Watch Later</button>
             <button id="series-lists-btn" type="button" class="act-ghost series-lists-btn" title="Lists, queue and send">Lists…</button>

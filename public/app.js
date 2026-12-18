@@ -1744,8 +1744,9 @@ async function cachedPreviewUrl(mode, id, key) {
   if (!t || !t.cached || (key && t.key && t.key !== key)) return null;
   return typeof t.preview === "string" ? t.preview : KNf.previewUrlFor(t.key);
 }
+function localStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function previewsBlocked() {
-  return document.hidden || !KNf.previewAllowed(navigator)
+  return document.hidden || !KNf.previewAllowed(navigator) || localStorageGet("khouch_previews") === "0"
     || (!!state.playing && !el.player.hidden) || !el.seriesPanel.hidden;
 }
 function createPreviewVideo(key, url, onPlaying, onDone) {
@@ -8607,6 +8608,14 @@ function refreshSkipButton(act) {
   const b = el.playerSkip;
   if (!b) return;
   if (act && (act.kind === "intro" || act.kind === "recap")) {
+    // Settings > Skip intros automatically: jump once per marker, no button.
+    if (localStorageGet("khouch_autoskip") === "1" && state.playing && state.playing._autoSkipped !== act.target && !el.video.paused && scrubDurationSecs() > 0) {
+      state.playing._autoSkipped = act.target;
+      seekToSecs(act.target);
+      toast(act.label, 1500);
+      b.hidden = true;
+      return;
+    }
     b.textContent = act.label;
     b.dataset.target = String(act.target);
     b.hidden = false;
@@ -9104,7 +9113,7 @@ for (const item of el.settingsMenu.querySelectorAll(".settings-item")) {
     }
     closeSettingsMenu();
     if (action === "filter") openFilterModal();
-    else if (action === "refine") openRefineModal();
+    else if (action === "refine") openTeach();
     else if (action === "notify-list") openNotifyList();
     else if (action === "history") openHistory();
     else if (action === "match-alerts") openMatchAlerts();

@@ -34,3 +34,15 @@ phone app. On touch devices poster tiles hide the hover quick actions and the re
 
 Run a fake panel (`tests` helpers or the `TILE_PREVIEWS.md` recipe) and drive the page with Playwright.
 Headless Chromium has no H.264, so swap the `<video>` source for a local VP9 webm after the player opens.
+
+## Phase 2: Live > Sports, Settings, calm rails
+
+| Area | Behaviour |
+|---|---|
+| Live | The guide toolbar starts with a `Channels | Sports` segmented control. Home and the guide carry no sports rails. |
+| Sports hub | `sports.js`, inline under Live > Sports (the old dialog is gone). Chips: Now (default; live plus starting within 3 h; Your teams first, then Live now, Starting soon, Later folded), My teams (when the profile follows something), the main sports that have events (Soccer, Cricket, Football, Basketball, Baseball, Tennis; ordered by live count) and More (Rugby, Racing, Golf, Hockey, Boxing / UFC, Other). Chips carry an ochre dot and live count. Rows are dense (LIVE badge or "in 25 min" / time, name, `sport . league . channel +N`), 8 per block then "Show all N". The chosen chip is remembered in `localStorage` `khouch_sports_chip`. Same rules as `SportsHubLogic` on the phone and TV. |
+| Settings | `settings.js`: a full page from the gear (Escape closes). Playback (autoplay next, Still watching after N, Skip intros automatically, Trailer previews), Library (region filter, Teach my taste, lists, history, Notify me, refresh), Live TV (guide window, channel remote, match alerts), Profile, Server (owner only). Autoplay uses `PATCH /api/profiles/:id`; auto-skip and previews are per-browser (`khouch_autoskip`, `khouch_previews`). Rows that already had a popup implementation just trigger it. |
+| Rails | Poster tiles show the poster and a one-line title only; the progress bar stays on Continue Watching. |
+| Title page | Row 1: main action (Play / Resume + episode) and Trailer. Row 2: quiet Watch Later, Lists, thumbs, more. Worth it? card, cast and More from <person>, and Resume by last-watched episode are unchanged server-driven features. |
+| Teach my taste | Opens the existing swipe deck (My kind of thing / Not for me / Seen it, no opinion / Add to Watch Later / Never heard of it, language chips, keys Y N S W Z). Settings and the gear menu now point at it instead of the old Refine dialog. |
+| Accessibility | Toggle buttons expose `aria-pressed`; the seek bar and volume expose `aria-valuetext` and the seek bar handles Home / End / PageUp / PageDown. |

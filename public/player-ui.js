@@ -172,5 +172,28 @@
     track.setAttribute("aria-valuemax", String(Math.round(d)));
     track.setAttribute("aria-valuenow", String(Math.round(pos)));
   });
+
+  // ── Accessibility: toggle state, slider text and keys ────────────────
+  for (const id of ["player-favorite", "player-mylist", "player-cc", "player-record", "player-details"]) {
+    const b = $(id);
+    if (!b) continue;
+    const sync = () => b.setAttribute("aria-pressed", String(b.classList.contains("on")));
+    sync();
+    new MutationObserver(sync).observe(b, { attributes: true, attributeFilter: ["class"] });
+  }
+  const clock = (t) => { t = Math.max(0, Math.round(t)); const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60; return (h ? `${h} hours ` : "") + `${m} minutes ${s} seconds`; };
+  video.addEventListener("timeupdate", () => {
+    const now = track.getAttribute("aria-valuenow"), max = track.getAttribute("aria-valuemax");
+    if (now != null && max != null) track.setAttribute("aria-valuetext", `${clock(Number(now))} of ${clock(Number(max))}`);
+  });
+  vol.addEventListener("input", () => vol.setAttribute("aria-valuetext", `${Math.round(Number(vol.value) * 100)} percent`));
+  vol.setAttribute("aria-valuetext", "100 percent");
+  track.addEventListener("keydown", (e) => {
+    if (isLive() || state.castSession) return;
+    const d = scrubDurationSecs();
+    if (e.key === "Home") { e.preventDefault(); e.stopPropagation(); seekToSecs(0); }
+    else if (e.key === "End" && d > 0) { e.preventDefault(); e.stopPropagation(); seekToSecs(d - 1); }
+    else if (e.key === "PageUp" || e.key === "PageDown") { e.preventDefault(); e.stopPropagation(); seekBy(e.key === "PageUp" ? 60 : -60); }
+  });
   syncMode();
 })();
