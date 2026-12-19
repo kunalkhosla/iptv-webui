@@ -1953,7 +1953,7 @@ body.player-theater #search-all-view { display: none; }
   height: 100%;
 }
 @media (max-width: 980px) {
-  .modal-stage { grid-template-columns: 1fr; grid-template-rows: 60vh 1fr; }
+  .modal-stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: 60vh 1fr; }
 }
 /* JS sets data-mode on #series-panel (legacy), so target it there. */
 #series-panel[data-mode="movie"] [data-series-only] { display: none !important; }
@@ -1961,6 +1961,7 @@ body.player-theater #search-all-view { display: none; }
 /* ── LEFT: showcard ───────────────────────────────────────────── */
 .modal-showcard {
   position: relative;
+  min-width: 0;
   overflow: hidden;
   padding: clamp(32px, 5vw, 72px);
   display: flex;
