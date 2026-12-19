@@ -9628,14 +9628,14 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   if (strictHero && occ && occ.strength >= 0.3) {
     const started = new Set(Object.keys(userState.progress || {}));
     const thumbedDown = new Set();
-  for (const id of userState.feedback?.down?.[mode] || []) {
-    thumbedDown.add(String(id));
-    const tm = catalogGet(ix, id)?.tmdb_id;
-    if (tm) thumbedDown.add(`t${tm}`);
-  }
+    for (const id of userState.feedback?.down?.[mode] || []) {
+      thumbedDown.add(String(id));
+      const tm = catalogGet(ix, id)?.tmdb_id;
+      if (tm) thumbedDown.add(`t${tm}`);
+    }
     const good = seasonList(mode, occ.id).filter(({ s, t }) => (t.rating || 0) >= 6.8 && (t.vote_count || 0) >= 200
       && allowedCatIds.has(String(s.category_id)) && titleLangPasses(s.name) && !variantHidden(s) && !isLQ(s) && s.icon
-      && !started.has(`${mode}:${s.id}`) && !thumbedDown.has(String(s.id)) && !hiddenTitle(mode, s.id)
+      && !started.has(`${mode}:${s.id}`) && !thumbedDown.has(String(s.id)) && !(s.tmdb_id && thumbedDown.has(`t${s.tmdb_id}`)) && !hiddenTitle(mode, s.id)
       && !isAdultForHero(s) && heroEligibleMemo(`${mode}:${s.id}`, s, t));
     const featured = rankHero(jitterOrder(good.slice(0, 12).map((x) => x.s), rng, 12)).slice(0, 2);
     const same = (a, b) => a.id === b.id || (tmdbFor(a.id)?.tmdb_id && tmdbFor(a.id)?.tmdb_id === tmdbFor(b.id)?.tmdb_id);
@@ -17053,7 +17053,7 @@ app.get("/api/similar/:mode/:id", (req, res) => {
       if (!want.has(s.tmdb_id)) continue;
       if (!passes(s, seen)) continue;
       const copy = nativeCopy(s);
-      if (worth && !worth(copy)) continue;
+      if (worth && !worth(copy) && !worth(s)) continue;
       if (!found.has(s.tmdb_id)) found.set(s.tmdb_id, copy);
       seen.add(s.tmdb_id);
     }
