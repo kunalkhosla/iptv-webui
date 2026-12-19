@@ -101,7 +101,8 @@ test("trending and country / era shelves", { timeout: 120_000 }, async (t) => {
   // Home: one rail, India for a household without language picks that is not Indian -> remembered choice wins.
   assert.equal((await post("/api/trending/region", { region: "XX" })).status, 400);
   assert.equal((await post("/api/trending/region", { region: "US" })).status, 200);
-  const home = await j("/api/home/movie");
+  let home = await j("/api/home/movie");
+  for (let i = 0; i < 50 && !home.body.rails.some((r) => r.category_id === "__rail-trending"); i++) { await new Promise((r) => setTimeout(r, 200)); home = await j("/api/home/movie"); }
   const rail = home.body.rails.find((r) => r.category_id === "__rail-trending");
   assert.equal(rail.title, "Trending now");
   assert.equal(rail.region, "US");
@@ -138,7 +139,10 @@ test("trending and country / era shelves", { timeout: 120_000 }, async (t) => {
   assert.equal(grid.body.hidden_watched, 0);
 
   // Movies tab gets a few shelves as rails with See all, Home's apps drop them; See all returns the full grid.
-  const geoRails = home.body.rails.filter((r) => r.category_id.startsWith("__rail-geo-"));
+  // Home rails come from the catalog snapshot, which can still be building on a loaded machine.
+  let geoHome = home;
+  for (let i = 0; i < 50 && !geoHome.body.rails.some((r) => r.category_id.startsWith("__rail-geo-")); i++) { await new Promise((r) => setTimeout(r, 200)); geoHome = await j("/api/home/movie"); }
+  const geoRails = geoHome.body.rails.filter((r) => r.category_id.startsWith("__rail-geo-"));
   assert.ok(geoRails.length >= 3 && geoRails.every((r) => r.total >= 12 && r.items.length <= 20));
   const one = await j(`/api/home/movie?rail=${geoRails[0].category_id}`);
   assert.equal(one.body.rails[0].items.length, geoRails[0].total);
