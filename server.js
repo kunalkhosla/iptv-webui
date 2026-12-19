@@ -8139,6 +8139,8 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   const userState = getProfileState(req.profileId);
   const activeProfile = findProfile(req.profileId);
   const hiddenTitle = historyLib.hiddenFilter(userState.hidden, (m, id) => indexes[m]?.byId?.get(id)?.tmdb_id || null);
+  // Played, rated, queued or hidden titles: recommendation rails (movie / series) do not offer them again.
+  const playedSince = mode === "movie" || mode === "series" ? recommendedBefore(userState, mode, hiddenTitle) : () => false;
   const kidsAge = (() => {
     const by = activeProfile?.kidsBirthYear;
     if (!by) return null;
@@ -8724,7 +8726,6 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       ];
       const seenFy = new Set();
       // Picks were made at the last rebuild: what was played, rated, queued or hidden since is dropped.
-      const playedSince = recommendedBefore(userState, mode, hiddenTitle);
       let fyTiles = ordered
         .map((id) => variantHidden.resolve(ix.byId.get(id) ?? ix.byId.get(parseInt(id, 10))))
         .filter((s) => s && titleLangPasses(s.name) && !isLQ(s) && !playedSince(s))
@@ -9126,7 +9127,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     const myPlays = historyLib.recentCompleted(userState, mode, 25)
       .filter((id) => !hiddenTitle(mode, id) && !downedSeeds.has(String(id)))
       .map((id) => [String(id), 0]);
-    const playedBefore = recommendedBefore(userState, mode, hiddenTitle);
+    const playedBefore = playedSince;
     const tmdbBy = (s) => tmdbFor(s.id);
     // Build the pool, deduplicating by tmdb_id so a movie that the
     // panel ships in 5 quality / language / dub variants doesn't take
@@ -9626,7 +9627,12 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   const occ = season?.active[0];
   if (strictHero && occ && occ.strength >= 0.3) {
     const started = new Set(Object.keys(userState.progress || {}));
-    const thumbedDown = new Set((userState.feedback?.down?.[mode] || []).map(String));
+    const thumbedDown = new Set();
+  for (const id of userState.feedback?.down?.[mode] || []) {
+    thumbedDown.add(String(id));
+    const tm = catalogGet(ix, id)?.tmdb_id;
+    if (tm) thumbedDown.add(`t${tm}`);
+  }
     const good = seasonList(mode, occ.id).filter(({ s, t }) => (t.rating || 0) >= 6.8 && (t.vote_count || 0) >= 200
       && allowedCatIds.has(String(s.category_id)) && titleLangPasses(s.name) && !variantHidden(s) && !isLQ(s) && s.icon
       && !started.has(`${mode}:${s.id}`) && !thumbedDown.has(String(s.id)) && !hiddenTitle(mode, s.id)
@@ -14847,7 +14853,7 @@ function openedKeys(state, mode) {
   } else {
     const epToSid = historyLib.episodeToSeries(state);
     ids.push(...Object.keys(state.lastEpisode || {}), ...Object.keys(state.seriesDone || {}),
-      ...(state.playLog || []).filter((e) => e.k.startsWith("series:")).map((e) => e.sid ?? epToSid.get(e.k.slice(7))));
+      ...(state.playLog || []).filter((e) => String(e?.k).startsWith("series:")).map((e) => e.sid ?? epToSid.get(e.k.slice(7))));
   }
   ids.push(...(state.recents?.[mode] || []));
   const out = new Set();
@@ -17007,12 +17013,17 @@ app.get("/api/similar/:mode/:id", (req, res) => {
 
   // Titles the profile removed ("Not interested") or thumbed down are not suggested next to anything.
   const rejectedSimilar = historyLib.hiddenFilter(userState.hidden, (m, id) => indexes[m]?.byId?.get(id)?.tmdb_id || null);
-  const thumbedDown = new Set((userState.feedback?.down?.[mode] || []).map(String));
+  const thumbedDown = new Set();
+  for (const id of userState.feedback?.down?.[mode] || []) {
+    thumbedDown.add(String(id));
+    const tm = catalogGet(ix, id)?.tmdb_id;
+    if (tm) thumbedDown.add(`t${tm}`);
+  }
   const passes = (s, seenTmdb) => {
     if (!s.tmdb_id || seenTmdb.has(s.tmdb_id)) return false;
     if (!titleLangPasses(s.name)) return false;
     if (isKidBlocked(s)) return false;
-    if (rejectedSimilar(mode, s.id) || thumbedDown.has(String(s.id))) return false;
+    if (rejectedSimilar(mode, s.id) || thumbedDown.has(String(s.id)) || thumbedDown.has(`t${s.tmdb_id}`)) return false;
     return true;
   };
   // The catalog ships a title in several copies (4K, camera, dub): the one this
