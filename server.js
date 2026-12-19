@@ -8542,7 +8542,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
           const s = raw ? (variantHidden.resolve(raw) || raw) : null;
           if (!s || seenNow.has(s.id)) return null;
           seenNow.add(s.id);
-          if (isLowQuality(s)) return null;
+          if (isLQ(s) || (s.tags || []).includes("cam")) return null;
           const tile = tileFor(s, null);
           if (!tile || isKidBlocked(tile)) return null;
           tile.pickReason = "You asked to be notified";

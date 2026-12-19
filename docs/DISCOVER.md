@@ -236,8 +236,10 @@ loved title (the grounded line replaces the rest).
 | Surface | Source | Model calls | Cache |
 |---|---|---|---|
 | Lists index, list | `/api/curated-lists` | none | rankings per catalog snapshot (10 min); `no-store` |
-| Home list rail | `/api/home/*` | none | 10 min per profile / mode / day |
-| For you two entry, Home rail | `/api/for-you-two`, `/api/home/*` | none | Home: 10 min per profile / mode / day part |
+| Home list rail | `/api/home/*` | none | 1 min per profile / mode / day (state-keyed) |
+| For you two entry, Home rail | `/api/for-you-two`, `/api/home/*` | none | Home: 1 min per profile / mode / day part (state-keyed) |
 
 Camera copies (CAM / TS / HDCAM) are hidden from New for you and Now on Khouch (Notify-me
 also keeps waiting for a real copy instead of landing on one).
+
+"See all" on the two day-gated Home rails (`?rail=__rail-list-curated-*`, `__rail-for-you-two`) answers only while the rail is on Home; clients should open the Lists / For you two entries (above) for a full view.
