@@ -140,7 +140,8 @@ test("trending and country / era shelves", { timeout: 120_000 }, async (t) => {
 
   // Movies tab gets a few shelves as rails with See all, Home's apps drop them; See all returns the full grid.
   // Home rails come from the catalog snapshot, which can still be building on a loaded machine.
-  let geoHome = home;
+  // Fetched after the watched title above: an earlier payload may still count it in a shelf.
+  let geoHome = await j("/api/home/movie");
   for (let i = 0; i < 50 && !geoHome.body.rails.some((r) => r.category_id.startsWith("__rail-geo-")); i++) { await new Promise((r) => setTimeout(r, 200)); geoHome = await j("/api/home/movie"); }
   const geoRails = geoHome.body.rails.filter((r) => r.category_id.startsWith("__rail-geo-"));
   assert.ok(geoRails.length >= 3 && geoRails.every((r) => r.total >= 12 && r.items.length <= 20));
