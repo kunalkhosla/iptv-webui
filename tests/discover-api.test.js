@@ -355,7 +355,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   for (const gone of [103, 105, 107, 109]) assert.ok(!ids.includes(gone), `${gone} was seen, rated, listed or skipped`);
   assert.equal(new Set(ids).size, ids.length);
   assert.ok(feed.items.every((i) => i.trailer_key && i.language && i.reason !== undefined));
-  assert.ok(feed.items.some((i) => i.source === "native" && i.language === "Hindi") || feed.items.some((i) => i.source));
+  assert.ok(feed.items.every((i) => ["fresh", "picks", "native"].includes(i.source)));
+  assert.equal((await j("/api/trailer-feed?n=1.5")).body.items.length, 1, "n is a whole number");
   const feedAgain = (await j(`/api/trailer-feed?n=15&exclude=movie:${ids[0]}`)).body;
   assert.ok(!feedAgain.items.some((i) => i.id === ids[0]), "exclude is honoured");
   assert.equal((await call(feed.items[0].url)).status, 200);
