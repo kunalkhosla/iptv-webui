@@ -62,7 +62,9 @@ function kbTrendControl(mode, rail) {
     b.onclick = async (e) => {
       e.stopPropagation();
       if (r.id === rail.region) return;
-      try { await fetch("/api/trending/region", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ region: r.id }) }); } catch {}
+      let saved = false;
+      try { saved = (await fetch("/api/trending/region", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ region: r.id }) })).ok; } catch {}
+      if (!saved) { toast("Couldn't switch just now.", 3000); return; }
       const d = await kbGet(`/api/trending?mode=${mode}&region=${r.id}`);
       if (!d || !d.available || !(d.items || []).length) { toast("Nothing trending there right now.", 3000); return; }
       const rails = state.home[mode]?.rails || [];
