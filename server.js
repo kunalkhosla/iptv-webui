@@ -7264,7 +7264,7 @@ app.get("/api/bootstrap", async (req, res, next) => {
         // categories-only refresh (?lite=1) and ignores userState.
         if (!req.query.lite) clearPendingListAdds(pid);
         // Server-owned internals stay home; the Notify-me list goes out in its public shape.
-        const { seriesSeen, notifyMe, matchFollows, matchFollowsV, lists, queue, playLog, watchedTomb, seriesDone, ...st } = getProfileState(pid);
+        const { seriesSeen, notifyMe, matchFollows, matchFollowsV, lists, queue, playLog, watchedTomb, seriesDone, watchWith, ...st } = getProfileState(pid);
         return { ...st, notifyMe: (notifyMe || []).map(notifyMeLib.publicView) };
       })(),
       // Authoritative chip-filter and kids-cert configuration. Both

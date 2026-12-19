@@ -23,11 +23,12 @@ const FILMS = [
   [213, "Kitchen Table", "Drama", "PG", 2021, 7.0, 1900],
   [214, "Small Hours", "Comedy", "PG", 2022, 6.9, 1800],
   [215, "Cold Water", "Thriller", "PG-13", 2017, 7.2, 1700],
+  [216, "Dubbed Epic (Hindi)", "Action", "PG-13", 2020, 8.9, 90000],
 ];
 const movies = FILMS.map(([id, name, , , year]) => ({ stream_id: id, name: `${name} (${year})`, category_id: "10", container_extension: "mp4", year: String(year), stream_icon: `https://img.invalid/${id}.jpg` }));
 const tmdb = Object.fromEntries(FILMS.map(([id, name, genre, cert, year, rating, votes], i) => [`movie:${id}`, {
   source: "tmdb", tmdb_id: 7000 + i, tmdb_title: name, year: String(year), genres: [genre], us_cert: cert,
-  original_language: "en", runtime: 100 + i, rating, vote_count: votes,
+  original_language: id === 216 ? "ko" : "en", runtime: 100 + i, rating, vote_count: votes,
   plot: `${name} is about people.`, cast: [], directors: [], keywords: [], recommendations: [], similar: [],
   checked_at: Date.now(), fetched_at: Date.now(),
 }]));
@@ -100,6 +101,8 @@ test("curated lists and For you two", { timeout: 120_000 }, async (t) => {
   const top = await j("/api/curated-lists/top-rated?mode=movie");
   assert.deepEqual(names(top).slice(0, 2), ["Parasite", "Casablanca"]);
   assert.ok(!names(top).includes("Small Hours"), "below the rating bar");
+  assert.ok(!names(top).some((n) => /Dubbed Epic/.test(n)), "a Hindi dub of a Korean film is not a Hindi or Korean title");
+  assert.ok(!(await j("/api/for-you-two?mode=movie")).body.items?.some((x) => x.id === 216));
   assert.equal((await j("/api/curated-lists/nope")).status, 404);
 
   // Watched is left out by default and comes back with the toggle.

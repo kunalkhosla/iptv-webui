@@ -13,8 +13,8 @@ fit the budget, not add to it.
 5. Tonight's pick (not with For you two), For You
 6. Top 10 in your house, Streaming buzz, Recently Added (only without New for you), New trailers, Family, Surround
 7. Watch Later, Favorites, user lists
-8. Themed shelves, smart rails, Hidden gems
-9. **One curated list** (`__rail-list-curated-<id>`), about one day in three
+8. Themed shelves, then Hidden gems and **one curated list** (`__rail-list-curated-<id>`, about one day in three) at the shelves' end
+9. Smart rails
 10. Panel category rails
 
 ## What the calm Home keeps
