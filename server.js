@@ -13236,16 +13236,18 @@ app.get("/api/:mode(live|movie|series|disk)/streams", async (req, res, next) => 
       rating: (s) => parseFloat(s.rating) || 0,
       year:   (s) => parseInt(s.year, 10) || 0,
       // Critic scores (docs/SCORES.md): unknown sorts last in a descending list.
-      imdb:   (s) => scoreSortValue(mode, s, "imdb"),
-      rt:     (s) => scoreSortValue(mode, s, "rt"),
-      meta:   (s) => scoreSortValue(mode, s, "meta"),
+      imdb:   (s) => scoreSortValue(mode, s, "imdb", sortSign),
+      rt:     (s) => scoreSortValue(mode, s, "rt", sortSign),
+      meta:   (s) => scoreSortValue(mode, s, "meta", sortSign),
     };
     const sortKey = Object.hasOwn(SORT_KEYS, req.query.sort) ? SORT_KEYS[req.query.sort] : null;
     const sortSign = req.query.dir === "desc" ? -1 : 1;
     const sortForPage = (arr) => {
       if (!sortKey) return arr;
+      // Keys once per item, not once per comparison.
+      const keys = new Map(arr.map((s) => [s, sortKey(s)]));
       return [...arr].sort((a, b) => {
-        const ka = sortKey(a), kb = sortKey(b);
+        const ka = keys.get(a), kb = keys.get(b);
         return ka < kb ? -sortSign : ka > kb ? sortSign : 0;
       });
     };
@@ -17853,14 +17855,18 @@ function scoresFor(entry) {
   return scoresLib.badgeFor(scoresStore.get(entry.imdb_id), entry.rating);
 }
 // Sort value for a stream: the stored score, else (IMDb only) the TMDB average; unknown = -1.
-function scoreSortValue(mode, s, field) {
+function scoreSortValue(mode, s, field, sign = -1) {
   const e = tmdbCache[`${mode}:${s.id}`];
   const b = scoresLib.badgeFor(e?.imdb_id ? scoresStore.get(e.imdb_id) : null, e?.rating);
   const v = b[field] ?? (field === "imdb" ? b.tmdb : null);
-  return v == null ? -1 : v;
+  // Unknown sorts last in both directions.
+  return v == null ? (sign > 0 ? Infinity : -1) : v;
 }
 // Slowly fill the best-known titles (most TMDB votes first) within the free daily quota.
+let crawlList = { key: "", ids: [] };
 scoresStore.startCrawl(function* () {
+  const key = `${tmdbCacheVersion}|${indexes.movie?.byId?.size}|${indexes.series?.byId?.size}`;
+  if (crawlList.key === key) { yield* crawlList.ids; return; }
   const rows = [];
   for (const mode of ["movie", "series"]) {
     if (!indexes[mode]?.ready) continue;
@@ -17871,7 +17877,8 @@ scoresStore.startCrawl(function* () {
     }
   }
   rows.sort((a, b) => b[0] - a[0]);
-  for (const [, id] of rows) yield id;
+  crawlList = { key, ids: rows.map((r) => r[1]) };
+  yield* crawlList.ids;
 });
 
 // AI picks in Search, Swipe to teach, "Worth it?", Surprise trailer reel

@@ -55,6 +55,8 @@ test("OMDb parsing and the score store", async () => {
   assert.deepEqual(parseOmdb(j), { imdb: 8.1, votes: 1234567, rt: 93, meta: 77 });
   assert.deepEqual(parseOmdb({ Response: "True", imdbRating: "N/A", Ratings: [] }), { imdb: null, votes: null, rt: null, meta: null });
   assert.equal(parseOmdb({ Response: "False", Error: "Incorrect IMDb ID." }), null);
+  assert.deepEqual(parseOmdb({ Response: "True", imdbRating: "7", Ratings: [null, 5, { Source: "Metacritic", Value: "61/100" }] }), { imdb: 7, votes: null, rt: null, meta: 61 });
+  assert.equal(createScores({ apiKey: "k" }).get("__proto__"), null);
   assert.deepEqual(badgeFor(null, 7.26), { imdb: null, rt: null, meta: null, tmdb: 7.3 });
   assert.deepEqual(badgeFor({ imdb: 8, rt: 90, meta: 70 }, 7), { imdb: 8, rt: 90, meta: 70, tmdb: 7 });
 
@@ -145,6 +147,7 @@ test("/api/after picks and gates", { timeout: 120_000 }, async (t) => {
   };
   const ids = (r) => r.body.picks.map((p) => p.item.id);
 
+  assert.equal((await call("/api/after/movie/300")).headers.get("cache-control"), "no-store", "per-profile answers are never cached");
   const first = await after(300);
   assert.equal(first.status, 200);
   assert.deepEqual(first.body.picks.map((p) => p.kind), ["series", "person", "mood"]);

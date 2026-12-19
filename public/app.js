@@ -3556,7 +3556,7 @@ function applySort(list) {
     if (cfg.f === "rating") return parseFloat(s.rating) || 0;
     if (cfg.f === "year") return parseInt(s.year) || 0;
     // Critic scores sort on the server; locally (search, rails) the tile's own average stands in.
-    if (cfg.f === "imdb") return parseFloat(s.rating) || 0;
+    if (cfg.f === "imdb" || cfg.f === "rt" || cfg.f === "meta") return parseFloat(s.rating) || 0;
     return 0;
   };
   return [...list].sort((a, b) => {
@@ -8665,11 +8665,13 @@ function refreshAfterCard(p, pos, denom) {
   if (!p || p.mode !== "movie" || !el.playerAfter) return;
   if (p._afterDismissed) return;
   // Fetch a little ahead of the credits so the card appears at once.
-  const c = p.markers ? KNf.filmCreditsStart(p.markers, denom) : null;
+  const mk = p.markers || {};
+  const c = KNf.filmCreditsStart(mk, denom);
   if (c != null && !p._afterReq && pos >= c - 120) loadAfterPicks(p);
-  if (p.markers && KNf.inFilmCredits(p.markers, pos, denom) && p._afterPicks && p._afterPicks.length) {
+  const inCr = KNf.inFilmCredits(mk, pos, denom);
+  if (inCr && p._afterPicks && p._afterPicks.length) {
     if (el.playerAfter.hidden) showAfterCard(p);
-  } else if (!el.playerAfter.hidden && !(p.markers && KNf.inFilmCredits(p.markers, pos, denom))) {
+  } else if (!el.playerAfter.hidden && !inCr) {
     hideAfterCard();
   }
 }
@@ -8679,10 +8681,14 @@ async function loadAfterPicks(p) {
     const r = await fetch(`/api/after/movie/${encodeURIComponent(p.item.id)}`);
     if (!r.ok || state.playing !== p) return;
     const j = await r.json();
+    if (state.playing !== p) return;
     p._afterPicks = Array.isArray(j.picks) ? j.picks.filter((x) => x && x.item) : [];
     // A snapshot that was not ready yet is asked for again later.
     if (j.ready === false) setTimeout(() => { if (state.playing === p) p._afterReq = false; }, 20_000);
-  } catch { p._afterReq = false; }
+  } catch {
+    // One retry later, never one per timeupdate.
+    setTimeout(() => { if (state.playing === p) p._afterReq = false; }, 30_000);
+  }
 }
 function showAfterCard(p) {
   const box = el.playerAfterPicks;
