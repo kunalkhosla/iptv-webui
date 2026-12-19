@@ -13235,6 +13235,10 @@ app.get("/api/:mode(live|movie|series|disk)/streams", async (req, res, next) => 
       added:  (s) => Number(s.added) || 0,
       rating: (s) => parseFloat(s.rating) || 0,
       year:   (s) => parseInt(s.year, 10) || 0,
+      // Critic scores (docs/SCORES.md): unknown sorts last in a descending list.
+      imdb:   (s) => scoreSortValue(mode, s, "imdb"),
+      rt:     (s) => scoreSortValue(mode, s, "rt"),
+      meta:   (s) => scoreSortValue(mode, s, "meta"),
     };
     const sortKey = Object.hasOwn(SORT_KEYS, req.query.sort) ? SORT_KEYS[req.query.sort] : null;
     const sortSign = req.query.dir === "desc" ? -1 : 1;
@@ -13759,6 +13763,8 @@ app.get("/api/poster/:mode(movie|series|disk)/:id", async (req, res, next) => {
         };
       }
       Object.assign(out, trailerFieldsFor(out.trailer_key));
+      // Critic scores: stored OMDb scores (or the TMDB average) now; a lookup is queued for next time.
+      out.scores = scoresFor(entry);
       // Surround badge for the detail meta line (null fields = unknown).
       Object.assign(out, detailAudioFields(mode, item));
       // A same-named title: the labelled name as text, not the shared logo art.
@@ -17834,9 +17840,44 @@ app.post("/api/refine/rebuild", async (req, res) => {
   }
 });
 
+// Critic scores (docs/SCORES.md): OMDb behind OMDB_API_KEY, a no-op without it.
+const scoresLib = require("./lib/scores");
+const scoresStore = scoresLib.createScores({
+  apiKey: (process.env.OMDB_API_KEY || "").trim(),
+  file: path.join(DATA_DIR, "scores.json"),
+  log: (m) => console.warn(m),
+});
+function scoresFor(entry) {
+  if (!entry || !entry.imdb_id) return scoresLib.badgeFor(null, entry?.rating);
+  scoresStore.want(entry.imdb_id);
+  return scoresLib.badgeFor(scoresStore.get(entry.imdb_id), entry.rating);
+}
+// Sort value for a stream: the stored score, else (IMDb only) the TMDB average; unknown = -1.
+function scoreSortValue(mode, s, field) {
+  const e = tmdbCache[`${mode}:${s.id}`];
+  const b = scoresLib.badgeFor(e?.imdb_id ? scoresStore.get(e.imdb_id) : null, e?.rating);
+  const v = b[field] ?? (field === "imdb" ? b.tmdb : null);
+  return v == null ? -1 : v;
+}
+// Slowly fill the best-known titles (most TMDB votes first) within the free daily quota.
+scoresStore.startCrawl(function* () {
+  const rows = [];
+  for (const mode of ["movie", "series"]) {
+    if (!indexes[mode]?.ready) continue;
+    for (const s of indexes[mode].byId.values()) {
+      if (s.isAlt) continue;
+      const e = tmdbCache[`${mode}:${s.id}`];
+      if (e && e.imdb_id) rows.push([e.vote_count || 0, e.imdb_id]);
+    }
+  }
+  rows.sort((a, b) => b[0] - a[0]);
+  for (const [, id] of rows) yield id;
+});
+
 // AI picks in Search, Swipe to teach, "Worth it?", Surprise trailer reel
 // (docs/DISCOVER.md).
 require("./lib/discover-routes")(app, {
+  scores: scoresStore,
   express, ai, indexes, currentAccount, isOwnerAccount, tmdbCache, tmdbVersion: () => tmdbCacheVersion,
   getProfileState, findProfile, makeKidsBlocker, vodGateFor, vodCert, vodTile, makeVariantHider, startedIdsFor,
   effCert, cleanPanelTitle, suffixOf, LANG_TAG_TO_ISO, tasteProfiles, historyLib, trailerCache, trailerPrefetch,

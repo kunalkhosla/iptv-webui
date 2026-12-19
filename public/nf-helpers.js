@@ -82,6 +82,34 @@
     return null;
   }
 
+  // ---- 2c. Films: end credits and the "What to watch next" card (docs/DISCOVER.md) ----
+  // The credits start the marker / chapter says, else the last 4 % of the film (2-6 min);
+  // titles under 10 min get none. A known post-credits scene means no card (it would cover it).
+  function filmCreditsStart(m, duration) {
+    if (!m || num(m.postCreditsStart) != null) return null;
+    const c = num(m.creditsStart);
+    if (c != null && c > 0 && !(duration > 0 && c >= duration)) return c;
+    if (!(duration >= 600)) return null;
+    return duration - Math.min(360, Math.max(120, duration * 0.04));
+  }
+  function inFilmCredits(m, pos, duration) {
+    const c = filmCreditsStart(m, duration);
+    return c != null && Number.isFinite(pos) && pos >= c && !(duration > 0 && pos >= duration);
+  }
+
+  // ---- 2d. Critic score badges (docs/SCORES.md) ----
+  // `scores` = { imdb, rt, meta, tmdb } from /api/poster. IMDb / Rotten Tomatoes / Metacritic when known;
+  // the TMDB average stands in for IMDb until OMDb has the title (or without a key).
+  function scoreBadges(scores) {
+    const s = scores || {};
+    const out = [];
+    if (num(s.imdb) != null) out.push({ key: "imdb", label: "IMDb", value: Number(s.imdb).toFixed(1), title: "IMDb rating" });
+    else if (num(s.tmdb) != null) out.push({ key: "tmdb", label: "TMDB", value: Number(s.tmdb).toFixed(1), title: "TMDB rating" });
+    if (num(s.rt) != null) out.push({ key: "rt", label: "RT", value: `${Math.round(s.rt)}%`, title: "Rotten Tomatoes" });
+    if (num(s.meta) != null) out.push({ key: "meta", label: "Metacritic", value: String(Math.round(s.meta)), title: "Metacritic score" });
+    return out;
+  }
+
   function countdownLeft(playedMs) {
     const elapsed = Math.floor(Math.max(0, playedMs || 0) / 1000);
     return Math.max(0, CREDITS_COUNTDOWN_SEC - elapsed);
@@ -358,7 +386,7 @@
   const api = {
     TRICKPLAY_REFRESH_MS, frameFor, frameUrl, previewLeft, trickplaySupported,
     CREDITS_COUNTDOWN_SEC, MARKERS_REFETCH_AFTER_MS, markersSupported, skipAction, inCredits,
-    countdownLeft, markersWorthRefetch,
+    countdownLeft, markersWorthRefetch, filmCreditsStart, inFilmCredits, scoreBadges,
     createStillWatching,
     autoplaySetting,
     TITLE_CARD_PALETTE, displayTitle, paletteIndex, titleCardColors, javaHash,

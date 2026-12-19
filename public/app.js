@@ -258,6 +258,10 @@ const el = {
   playerUpnextPlay: document.getElementById("player-upnext-play"),
   playerUpnextLabel: document.getElementById("player-upnext-label"),
   playerUpnextCredits: document.getElementById("player-upnext-credits"),
+  playerAfter: document.getElementById("player-after"),
+  playerAfterPicks: document.getElementById("player-after-picks"),
+  playerAfterClose: document.getElementById("player-after-close"),
+  seriesScores: document.getElementById("series-scores"),
   playerSkip: document.getElementById("player-skip"),
   playerStill: document.getElementById("player-still"),
   playerStillSub: document.getElementById("player-still-sub"),
@@ -711,7 +715,7 @@ async function fetchCategoryPage(mode, catId, offset) {
   // full VOD catalog is no longer resident to sort client-side). Only the
   // catalog-intrinsic fields are server-sortable; lastPlayed stays local.
   const cfg = state.sort[mode] || {};
-  const serverSortable = ["name", "added", "rating", "year"].includes(cfg.f);
+  const serverSortable = SERVER_SORTS.includes(cfg.f);
   const sortParam = serverSortable ? `&sort=${cfg.f}&dir=${cfg.dir || "asc"}` : "";
   const r = await fetch(`/api/${mode}/streams?offset=${offset}&limit=${CATEGORY_PAGE_SIZE}${catParam}${sortParam}`);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -3521,6 +3525,7 @@ function currentList() {
   return m.byCat.get(String(m.activeCatId)) || [];
 }
 
+const SERVER_SORTS = ["name", "added", "rating", "year", "imdb", "rt", "meta"];
 function applySort(list) {
   // Search results stay in match order; Recents stays in chronological order
   // (most-recent-first is the user-facing definition of that view).
@@ -3541,7 +3546,7 @@ function applySort(list) {
   // Live keeps its full catalog resident (the pollIndex backfill replaces
   // byCat in channel/index order), so it must always client-sort. Only VOD
   // modes hold a partial server-sorted slice we must not re-sort.
-  if (state.mode !== "live" && ms().catPaging?.has(cid) && ["name", "added", "rating", "year"].includes(cfg.f)) return list;
+  if (state.mode !== "live" && ms().catPaging?.has(cid) && SERVER_SORTS.includes(cfg.f)) return list;
   const sign = cfg.dir === "asc" ? 1 : -1;
   const lp = state.lastPlayed[state.mode] || {};
   const key = (s) => {
@@ -3550,6 +3555,8 @@ function applySort(list) {
     if (cfg.f === "lastPlayed") return lp[s.id] || 0;
     if (cfg.f === "rating") return parseFloat(s.rating) || 0;
     if (cfg.f === "year") return parseInt(s.year) || 0;
+    // Critic scores sort on the server; locally (search, rails) the tile's own average stands in.
+    if (cfg.f === "imdb") return parseFloat(s.rating) || 0;
     return 0;
   };
   return [...list].sort((a, b) => {
@@ -3562,7 +3569,12 @@ function applySort(list) {
 
 function syncSortUI() {
   const cfg = state.sort[state.mode];
-  if (el.sortField) el.sortField.value = cfg.f;
+  if (el.sortField) {
+    // Critic-score sorts are VOD-only (live has no titles to score).
+    for (const o of el.sortField.querySelectorAll("option[data-vod]")) o.hidden = o.disabled = state.mode === "live";
+    if (state.mode === "live" && cfg.f !== "name" && ["imdb", "rt", "meta"].includes(cfg.f)) cfg.f = "name";
+    el.sortField.value = cfg.f;
+  }
   if (el.sortDir) {
     el.sortDir.textContent = cfg.dir === "asc" ? "↑" : "↓";
     el.sortDir.title = cfg.dir === "asc" ? "Ascending — click to flip" : "Descending — click to flip";
@@ -6578,7 +6590,17 @@ async function applyTmdbToDetail(mode, item) {
 // cast strip with portraits, keyword chips. Each block hides
 // itself when its underlying field is empty so titles without rich
 // metadata still render a clean page.
+// IMDb / Rotten Tomatoes / Metacritic badges under the meta line (docs/SCORES.md).
+function renderScoreBadges(scores) {
+  const box = el.seriesScores;
+  if (!box) return;
+  const badges = KNf.scoreBadges(scores);
+  box.innerHTML = badges.map((b) => `<span class="score-badge score-${b.key}" title="${escapeHtml(b.title)}"><b>${escapeHtml(b.label)}</b> ${escapeHtml(b.value)}</span>`).join("");
+  box.hidden = !badges.length;
+}
+
 function renderTmdbExtras(mode, item, d) {
+  renderScoreBadges(d && d.scores);
   if (typeof discoverWorth === "function") discoverWorth(mode, item);
   const tagEl = el.seriesTagline;
   const trailerBtn = el.seriesTrailerBtn;
@@ -7197,6 +7219,7 @@ function showUpNext(creditsLeft, inCredits) {
 }
 function hideUpNext() {
   if (el.playerUpnext) el.playerUpnext.hidden = true;
+  hideAfterCard();
 }
 
 function pickResumeOrFirstEpisode(seriesItem, info, mode = "series") {
@@ -8389,6 +8412,7 @@ function updateScrubBar() {
   const p = state.playing;
   const act = p && p.markers ? KNf.skipAction(p.markers, realPos, denom, !!p.nextEpisode) : null;
   refreshSkipButton(act);
+  refreshAfterCard(p, realPos, denom);
   if (act && act.kind === "credits" && !p.creditsDismissed && !p._endedUpNext) {
     // Counts only while actually playing; the card replaces Up Next.
     const now = performance.now();
@@ -8618,7 +8642,7 @@ function showTrickplayAt(pct) {
 // null). null fields = no button. All-null with an unanalysed head is
 // re-read once after 2 min of playback.
 async function loadMarkers(p, isRetry) {
-  if (!p || !KNf.markersSupported(p.mode)) return;
+  if (!p || !(KNf.markersSupported(p.mode) || p.mode === "movie")) return;
   try {
     const r = await fetch(`/api/markers/${p.mode}/${encodeURIComponent(p.item.id)}`);
     if (!r.ok || state.playing !== p) return;
@@ -8630,6 +8654,62 @@ async function loadMarkers(p, isRetry) {
     }
   } catch {}
 }
+// ── "What to watch next" (GET /api/after) ────────────────────────────
+// Once a film's end credits begin: up to three follow-ups (next in the series, same director /
+// lead, same mood). Never over a known post-credits scene (KNf.filmCreditsStart); Esc / "Not now"
+// dismiss it for this play.
+function hideAfterCard() {
+  if (el.playerAfter) el.playerAfter.hidden = true;
+}
+function refreshAfterCard(p, pos, denom) {
+  if (!p || p.mode !== "movie" || !el.playerAfter) return;
+  if (p._afterDismissed) return;
+  // Fetch a little ahead of the credits so the card appears at once.
+  const c = p.markers ? KNf.filmCreditsStart(p.markers, denom) : null;
+  if (c != null && !p._afterReq && pos >= c - 120) loadAfterPicks(p);
+  if (p.markers && KNf.inFilmCredits(p.markers, pos, denom) && p._afterPicks && p._afterPicks.length) {
+    if (el.playerAfter.hidden) showAfterCard(p);
+  } else if (!el.playerAfter.hidden && !(p.markers && KNf.inFilmCredits(p.markers, pos, denom))) {
+    hideAfterCard();
+  }
+}
+async function loadAfterPicks(p) {
+  p._afterReq = true;
+  try {
+    const r = await fetch(`/api/after/movie/${encodeURIComponent(p.item.id)}`);
+    if (!r.ok || state.playing !== p) return;
+    const j = await r.json();
+    p._afterPicks = Array.isArray(j.picks) ? j.picks.filter((x) => x && x.item) : [];
+    // A snapshot that was not ready yet is asked for again later.
+    if (j.ready === false) setTimeout(() => { if (state.playing === p) p._afterReq = false; }, 20_000);
+  } catch { p._afterReq = false; }
+}
+function showAfterCard(p) {
+  const box = el.playerAfterPicks;
+  box.innerHTML = "";
+  for (const pk of p._afterPicks.slice(0, 3)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "after-pick";
+    const img = pk.item.poster ? `<img src="${escapeHtml(pk.item.poster)}" alt="" referrerpolicy="no-referrer" loading="lazy">` : `<span class="after-noart"></span>`;
+    b.innerHTML = `${img}<span class="after-pick-label">${escapeHtml(pk.label)}</span><span class="after-pick-title">${escapeHtml(KNf.displayTitle(pk.item.name || ""))}</span>`;
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const item = pk.item;
+      hideAfterCard();
+      closePlayer();
+      openMovie(item, "movie");
+    };
+    box.appendChild(b);
+  }
+  el.playerAfter.hidden = false;
+}
+if (el.playerAfterClose) el.playerAfterClose.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (state.playing) state.playing._afterDismissed = true;
+  hideAfterCard();
+});
+
 function refreshSkipButton(act) {
   const b = el.playerSkip;
   if (!b) return;
@@ -8796,7 +8876,7 @@ function resortActiveCategory() {
   const m = ms();
   const cid = String(m.activeCatId || "");
   const cfg = state.sort[state.mode] || {};
-  const serverSortable = ["name", "added", "rating", "year"].includes(cfg.f);
+  const serverSortable = SERVER_SORTS.includes(cfg.f);
   if (serverSortable && m.catPaging?.has(cid)) {
     m.byCat.delete(cid);
     m.catPaging.delete(cid);
@@ -9571,7 +9651,8 @@ document.addEventListener("keydown", (e) => {
     el.search.focus();
     el.search.select();
   } else if (e.key === "Escape") {
-    if (!el.refineModal.hidden) closeRefineModal();
+    if (el.playerAfter && !el.playerAfter.hidden) { if (state.playing) state.playing._afterDismissed = true; hideAfterCard(); }
+    else if (!el.refineModal.hidden) closeRefineModal();
     else if (!el.remindersModal.hidden) closeRemindersModal();
     else if (!el.notifyModal.hidden) closeNotifyModal();
     else if (!el.filterModal.hidden && !el.filterClose.hidden) closeFilterModal();

@@ -314,6 +314,8 @@ by `tests/web-netflix.test.js`); they mirror the Android `:core` objects
   playing; "Watch credits" dismisses it for the episode, "Play now" advances,
   0 auto-advances). Without a credits marker the old last-20-s Up Next card
   stays. Disk series groups now auto-advance like panel series.
+  Films: from the credits (marker, else the last 4 %, 2-6 min) a "What to watch next" card shows up to
+  three follow-ups (docs/DISCOVER.md); not over a known post-credits scene; Esc / "Not now" dismisses.
 - **Trailer previews**: muted `preview.mp4` over the hero (after 1.5 s, while
   the hero is >= 35 % on screen; the rotation waits for it and moves on at its
   end) and over a hovered tile (desktop fine pointers, 0.9 s). Started only when

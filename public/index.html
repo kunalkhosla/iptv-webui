@@ -252,6 +252,9 @@
           <option value="lastPlayed">Last played</option>
           <option value="rating">Rating</option>
           <option value="year">Year</option>
+          <option value="imdb" data-vod>IMDb</option>
+          <option value="rt" data-vod>Rotten Tomatoes</option>
+          <option value="meta" data-vod>Metacritic</option>
         </select>
         <button id="sort-dir" type="button" title="Ascending — click to flip" aria-label="Toggle sort direction">↑</button>
       </span>
@@ -284,6 +287,11 @@
       <span id="player-upnext-title" class="upnext-title"></span>
       <button id="player-upnext-credits" type="button" hidden>Watch credits</button>
       <button id="player-upnext-play" type="button">▸ Play now</button>
+    </div>
+    <!-- "What to watch next": up to 3 follow-ups once a film's end credits begin (GET /api/after). -->
+    <div id="player-after" hidden role="dialog" aria-label="What to watch next">
+      <div class="after-head"><span>What to watch next</span><button id="player-after-close" type="button" aria-label="Close">Not now</button></div>
+      <div class="after-picks" id="player-after-picks"></div>
     </div>
     <!-- Skip intro / recap (from /api/markers). Bottom-left, above the bar. -->
     <button id="player-skip" type="button" hidden>Skip intro</button>
@@ -377,6 +385,7 @@
         <div class="showcard-poster series-poster" id="series-poster" aria-hidden="true"></div>
         <div class="showcard-text">
           <div class="showcard-cert-strip series-meta" id="series-meta"></div>
+          <div class="score-badges" id="series-scores" hidden></div>
           <img class="title-logo" id="series-title-logo" alt="" hidden>
           <h1 class="showcard-title" id="series-title"></h1>
           <p class="showcard-tagline series-tagline" id="series-tagline" hidden></p>

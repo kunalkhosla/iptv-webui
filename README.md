@@ -163,6 +163,7 @@ build is slow on a large panel.
 | `PROXY_SECRET` | Signs cookies and media URLs, seals members' panel logins. Required with more than one user; keep it stable |
 | `PORT`, `DATA_DIR` | Listen port (3000) and state directory |
 | `TMDB_API_KEY` | Your own TMDB read-access token: artwork, certificates, people, trailers |
+| `OMDB_API_KEY` | Optional free OMDb key: IMDb, Rotten Tomatoes and Metacritic scores (docs/SCORES.md); without it titles show the TMDB rating |
 | `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`; `AI_MODEL`, `AI_ASSISTANT_MODEL` | AI features, via the Claude Code CLI on a subscription or the API ([AI backend](docs/AI_BACKEND.md)) |
 | `OPENSUBTITLES_API_KEY`, `OPENSUBTITLES_USER`, `OPENSUBTITLES_PASS` | Subtitles |
 | `HA_URL`, `HA_TOKEN`, `HA_NOTIFY_SERVICE`, `HA_NOTIFY_PROFILES` | Home Assistant pushes (reminders, match alerts, Notify me) |

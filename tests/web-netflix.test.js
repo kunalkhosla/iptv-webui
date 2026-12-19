@@ -250,3 +250,20 @@ test("seriesNextUp: newest watched wins, finished moves on across seasons, no hi
   r = NF.seriesNextUp(eps, { season: 1, episode_id: 11 }, prog({ 22: { p: 100, d: 1000, t: 9e12 } }));
   assert.equal(r.id, "11");
 });
+
+test("film credits and score badges (web)", () => {
+  // marker wins; a known post-credits scene means no card; no marker = last 4 % clamped to 2-6 min.
+  assert.equal(NF.filmCreditsStart({ creditsStart: 6900 }, 7200), 6900);
+  assert.equal(NF.filmCreditsStart({ creditsStart: 6900, postCreditsStart: 7100 }, 7200), null);
+  assert.equal(NF.filmCreditsStart({}, 7200), 7200 - 288);
+  assert.equal(NF.filmCreditsStart({}, 3000), 3000 - 120);
+  assert.equal(NF.filmCreditsStart({}, 20000), 20000 - 360);
+  assert.equal(NF.filmCreditsStart({}, 500), null, "short titles get no guess");
+  assert.equal(NF.filmCreditsStart(null, 7200), null);
+  assert.equal(NF.inFilmCredits({}, 6912, 7200), true);
+  assert.equal(NF.inFilmCredits({}, 6911, 7200), false);
+  assert.equal(NF.inFilmCredits({}, 7200, 7200), false);
+  assert.deepEqual(NF.scoreBadges({ imdb: 8.14, rt: 93, meta: 77, tmdb: 7.9 }).map((b) => `${b.label} ${b.value}`), ["IMDb 8.1", "RT 93%", "Metacritic 77"]);
+  assert.deepEqual(NF.scoreBadges({ imdb: null, rt: null, meta: null, tmdb: 7.26 }).map((b) => `${b.label} ${b.value}`), ["TMDB 7.3"]);
+  assert.deepEqual(NF.scoreBadges(null), []);
+});

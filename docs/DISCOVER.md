@@ -349,3 +349,29 @@ the catalog's real clusters. Owner account only; deterministic, no model call. C
   no two from one group while others remain. Titles inside a shelf: weighted rating, fame, the profile's lean.
 - The apps' calm Home never shows `__rail-geo-` rails; the Movies and Series tabs show them, each header opens the grid
   (See all), and "All collections by country and era" opens the index.
+## What to watch next
+
+When a film's end credits begin the player offers up to three follow-ups
+(`GET /api/after/movie/:id`, `lib/after-routes.js`, no model call, owner catalog only).
+
+| Pick | `kind` | `label` | Rule |
+|---|---|---|---|
+| 1 | `series` | `Next in the series` | The earliest unwatched later film of the same TMDB collection (release year >= this film's). Absent for a film outside a collection. |
+| 2 | `person` | `More from <director>` (else `More with <lead actor>`) | An unwatched catalog film sharing a director with this one; with none, one sharing its lead actor (top 3 billed). Best by taste score. |
+| 3 | `mood` | `Same mood` | An unwatched film in this film's own language sharing a genre (rating >= 6), best by the same score `Ask` uses (`discover.scoreFor`: recommendations, keywords, shared genres, language) plus a boost for titles the profile liked or picked. |
+
+- Gates are the profile's: watched / started, hidden, thumbed down and Teach-skipped titles
+  are dropped, CAM / low-quality copies never qualify, the copy offered must be the title's own
+  language (a dub never counts, `native()`), and a kid profile is only ever offered family
+  certificates (G, PG, TV-Y*, TV-G, TV-PG). No title appears twice.
+- Response: `{ ready, picks: [{ kind, label, item: <tile> }] }`; `item.reason` repeats the label.
+  `ready: false` = the catalog snapshot is still building (ask again shortly). Up to 3 picks,
+  `Cache-Control: private, max-age=300`. Series, Disk and live get `picks: []`.
+- Clients (web `public/app.js`, TV `AfterWatching.kt`, phone `AfterWatching.kt`): fetched
+  2 minutes before the credits start (marker, chapter, else the film guess: last 4 %, 2-6 min),
+  shown where the film's "Back to Khouch" credits button would be, i.e. exactly when
+  `SkipLogic.action` is `EXIT`. A film with a known post-credits scene never gets the card (its
+  action is "Skip credits"; the card would cover the scene). TV: the remote lands on the first
+  pick, LEFT / RIGHT move over the picks and "Back to Khouch", OK opens (the title page,
+  replacing the player), BACK dismisses the card and brings the old button back. Phone and web:
+  tap a pick (title page), "Not now" / BACK / Esc dismisses. An opened pick counts the film as finished.
