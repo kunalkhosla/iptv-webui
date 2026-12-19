@@ -8697,7 +8697,7 @@ function showAfterCard(p) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "after-pick";
-    const img = pk.item.poster ? `<img src="${escapeHtml(pk.item.poster)}" alt="" referrerpolicy="no-referrer" loading="lazy">` : `<span class="after-noart"></span>`;
+    const img = pk.item.poster ? `<img src="${escapeHtml(pk.item.poster)}" alt="" referrerpolicy="no-referrer" loading="lazy">` : `<span class="after-noart">${escapeHtml(KNf.displayTitle(pk.item.name || ""))}</span>`;
     b.innerHTML = `${img}<span class="after-pick-label">${escapeHtml(pk.label)}</span><span class="after-pick-title">${escapeHtml(KNf.displayTitle(pk.item.name || ""))}</span>`;
     b.onclick = (e) => {
       e.stopPropagation();
