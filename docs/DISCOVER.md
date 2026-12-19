@@ -366,7 +366,7 @@ When a film's end credits begin the player offers up to three follow-ups
   certificates (G, PG, TV-Y*, TV-G, TV-PG). No title appears twice.
 - Response: `{ ready, picks: [{ kind, label, item: <tile> }] }`; `item.reason` repeats the label.
   `ready: false` = the catalog snapshot is still building (ask again shortly). Up to 3 picks,
-  `Cache-Control: private, max-age=300`. Series, Disk and live get `picks: []`.
+  `Cache-Control: no-store` (the answer is per profile). Series, Disk and live get `picks: []`.
 - Clients (web `public/app.js`, TV `AfterWatching.kt`, phone `AfterWatching.kt`): fetched
   2 minutes before the credits start (marker, chapter, else the film guess: last 4 %, 2-6 min),
   shown where the film's "Back to Khouch" credits button would be, i.e. exactly when
