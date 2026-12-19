@@ -128,3 +128,28 @@ test("the weekly call goes through the Claude Code CLI backend", async (t) => {
   const [start] = fake.starts();
   assert.equal(start.argv[start.argv.indexOf("--model") + 1], "haiku", "the cheap model");
 });
+
+test("a shelf named for a genre keeps only titles of that genre", () => {
+  const cands = new Map();
+  const add = (ref, genres) => cands.set(ref, { fallbackReason: "x", genres });
+  for (let i = 1; i <= 8; i++) add(`m${i}`, ["War", "Drama"]);
+  for (let i = 9; i <= 14; i++) add(`m${i}`, ["Animation", "Family"]);
+  for (let i = 15; i <= 22; i++) add(`m${i}`, ["Crime", "Thriller"]);
+  for (let i = 23; i <= 30; i++) add(`m${i}`, undefined);
+  const ids = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => `m${a + i}`);
+  const out = w.validateSet({
+    picks: [],
+    shelves: [
+      { title: "Prestige war & political thrillers", ids: [...ids(1, 14), ...ids(15, 16)] },
+      { title: "International crime sagas", ids: ids(9, 14) },
+      { title: "Slow nights in", ids: [...ids(9, 14), ...ids(17, 18)] },
+      { title: "Crime nights", ids: ids(23, 30) },
+    ],
+  }, cands, new Map());
+  const byTitle = Object.fromEntries(out.shelves.map((s) => [s.title, s.ids]));
+  assert.deepEqual(byTitle["Prestige war & political thrillers"], [1, 2, 3, 4, 5, 6, 7, 8, 15, 16], "animation and family titles are left out");
+  assert.ok(!byTitle["International crime sagas"], "nothing of that genre left: no shelf");
+  assert.equal(byTitle["Slow nights in"]?.length, 8, "a name without a genre word checks nothing");
+  assert.equal(byTitle["Crime nights"]?.length, 8, "titles with no genres on record are not judged");
+  assert.deepEqual([...w.shelfGenres("Prestige war & political thrillers")].sort(), ["Thriller", "War", "War & Politics"]);
+});

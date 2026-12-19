@@ -55,7 +55,7 @@ newest timestamp wins, so an older unfinished episode never beats a later one.
 Up to 3 rows on `/api/home/{movie,series}`: seeds are the profile's own finished or mostly watched
 (>= 70%) titles, newest first (`recentCompleted`); results are TMDB recommendations plus similar
 (as `/api/similar`), through the profile's language and kid gates. A row with fewer than 6 titles is
-hidden.
+hidden. A seed the profile thumbed down is skipped, and titles it already played, rated, queued or hid are left out of the row.
 
 ## Clients
 

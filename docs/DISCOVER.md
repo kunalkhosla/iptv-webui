@@ -166,7 +166,35 @@ hourly caps ([AI_BACKEND](AI_BACKEND.md)).
 | Weekly picks / New for you remake (same background model slot, adult owner-account profiles with 3+ likes; not counted against the manual refresh allowance; at most once per 6 h) | queued by the same rebuild call (`weekly: queued`); arrives when the model returns, the Friday schedule is unchanged |
 | AI picks in Search, "Worth it?" personal lines | cached ones from before the last answer are no longer used |
 
-The For You signal puts the newest 25 thumbs-ups first (tagged "liked recently") and the 40 newest dislikes, so fresh answers outweigh years of history.
+The For You signal puts the newest 25 thumbs-ups first (tagged "liked recently"), then an even spread of 15 older ones
+("liked"), then finished plays (tagged "watched"; a film dropped in its first quarter is not history, only excluded), and
+the 40 newest dislikes, so fresh answers outweigh years of history without hiding its range.
+
+### How For You is made (`lib/taste-stats.js`)
+
+- **Taste line.** Language and genre shares over every thumbs-up (two copies of a title count once) plus finished plays at
+  half weight, and any genre thumbed down at least 3 times (a third of the downs, and a bigger share of the downs than of
+  the likes). The model is given it as one "Overall taste" line, because its history list is capped.
+- **Pool (150 titles).** 55% what fits that taste best (language share x3 + the two best genre shares + a nudge for
+  quality, minus 1 for an avoided genre; every language holding 8% or more of the taste gets about 80% of its share of
+  those seats), 15% the most voted, the rest random from the next 1500. Without a taste: 40% most voted + random. Another
+  copy (4K, alternate) of anything already judged, played or queued is excluded, not just the copy that was rated.
+- **Reasons.** A reason that names the pick itself, or a language other than the pick's own, is dropped (the tile then
+  carries the rail caption).
+- **At render.** Picks made at the last rebuild are dropped when since played, finished, thumbed (either way), queued in
+  Watch Later, favourited, snoozed ("Seen it") or hidden, under any copy of the title. "Because you watched" rows skip a
+  seed that was thumbed down and titles already played or judged.
+- **Weekly picks / themed shelves.** The signal is the newest 20 thumbs-ups plus 10 spread over the older ones (the list is
+  stored oldest first). A shelf named for a genre ("war thrillers", "crime sagas") keeps only titles of that genre
+  (`shelfGenres`); fewer than 6 left and the shelf is dropped.
+
+### `/api/similar`
+
+Rails in order: collection, More Like This (TMDB recommendations), More by the director, You might also like (TMDB similar).
+A title shows in the first rail that has it. Each title is the copy this profile would see on Home (native first, camera
+copies last), never whichever the catalog lists first. Titles the profile hid or thumbed down are left out. "You might also
+like" keeps only titles with 150+ votes, rated 5.8+, sharing a genre with the title (TMDB's similar list is keyword
+matching and otherwise offers obscure films).
 
 ## Lists and For you two
 

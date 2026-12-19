@@ -8723,9 +8723,11 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
         ...jitterOrder(pickIds.filter((id) => fits(id) === 1), rngFy, 40),
       ];
       const seenFy = new Set();
+      // Picks were made at the last rebuild: what was played, rated, queued or hidden since is dropped.
+      const playedSince = recommendedBefore(userState, mode, hiddenTitle);
       let fyTiles = ordered
         .map((id) => variantHidden.resolve(ix.byId.get(id) ?? ix.byId.get(parseInt(id, 10))))
-        .filter((s) => s && titleLangPasses(s.name) && !isLQ(s))
+        .filter((s) => s && titleLangPasses(s.name) && !isLQ(s) && !playedSince(s))
         .filter((s) => {
           const key = s.tmdb_id || `id:${s.id}`;
           if (seenFy.has(key)) return false;
@@ -9119,9 +9121,12 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     const smartStart = rails.length;
     // Seeds for "Because you watched": this profile's own finished / mostly
     // watched titles, newest first (lib/history.js). Never another member's.
+    // A title thumbed down is never a seed, whether or not it was finished.
+    const downedSeeds = new Set((userState.feedback?.down?.[mode] || []).map(String));
     const myPlays = historyLib.recentCompleted(userState, mode, 25)
-      .filter((id) => !hiddenTitle(mode, id))
+      .filter((id) => !hiddenTitle(mode, id) && !downedSeeds.has(String(id)))
       .map((id) => [String(id), 0]);
+    const playedBefore = recommendedBefore(userState, mode, hiddenTitle);
     const tmdbBy = (s) => tmdbFor(s.id);
     // Build the pool, deduplicating by tmdb_id so a movie that the
     // panel ships in 5 quality / language / dub variants doesn't take
@@ -9261,7 +9266,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       if (recIds.length) {
         const recSet = new Set(recIds);
         const recItems = pool
-          .filter(p => recSet.has(p.t.tmdb_id) && !outOfSeason(p.t))
+          .filter(p => recSet.has(p.t.tmdb_id) && !outOfSeason(p.t) && !playedBefore(p.s))
           .filter(notTvMovie)
           // Preserve TMDB's recommended order (which is itself rough
           // popularity-weighted).
@@ -14271,7 +14276,8 @@ function saveTasteProfiles() {
 // deliberate curation above passive watching). Returns the lines plus
 // the id set, so candidates can exclude what the viewer already saw.
 const discoverLib = require("./lib/discover");
-function tasteSignalFor(state, mode, cap = 50) {
+const tasteStatsLib = require("./lib/taste-stats");
+function tasteSignalFor(state, mode, cap = 55) {
   const ix = indexes[mode];
   // Ids arrive as strings or numbers depending on the panel and the
   // client that wrote them — same reason every other lookup in this
@@ -14287,8 +14293,11 @@ function tasteSignalFor(state, mode, cap = 50) {
     ids.push(id);
   };
   // The freshest thumbs-ups lead: a just-taught taste must outweigh older history.
-  const freshUp = new Set(discoverLib.newestFirst(state.feedback?.up?.[mode], 25).map(String));
-  freshUp.forEach(pushId);
+  // After them an even spread of the older ones, so the whole range of the taste
+  // (another language, an older genre) is on the page, not only what was taught last.
+  const upList = state.feedback?.up?.[mode] || [];
+  const freshUp = new Set(discoverLib.newestFirst(upList, 25).map(String));
+  tasteStatsLib.recentThenSpread(upList, 25, 15).forEach(pushId);
   Object.entries(state.progress || {})
     .filter(([k]) => k.startsWith(mode + ":"))
     .sort((a, b) => (b[1]?.t || 0) - (a[1]?.t || 0))
@@ -14350,21 +14359,46 @@ function tasteSignalFor(state, mode, cap = 50) {
   // "Not interested" titles and whole series marked watched are never picked.
   for (const h of state.hidden || []) if (h.mode === mode) excludeIds.add(String(h.id));
   if (mode === "series") for (const sid of Object.keys(state.seriesDone || {})) excludeIds.add(sid);
+  // A film opened and dropped in the first quarter says little about taste (and
+  // nothing good): it stays excluded from the pool but is not shown as history.
+  const watchedSet = new Set((state.watched || []).map(String));
+  const abandoned = (id) => {
+    if (mode !== "movie") return false;
+    const key = String(id);
+    if (likedFrom.has(key) || curatedFrom.has(key) || watchedSet.has(`movie:${key}`)) return false;
+    const p = state.progress?.[`movie:${key}`];
+    return !!p && p.d > 0 && p.p < 0.25 * p.d;
+  };
   const signal = [];
+  const playedFacts = [];
+  const factsOf = (id) => {
+    const s = lookup(id);
+    const t = s && tmdbCache[`${mode}:${s.id}`];
+    return t ? { lang: t.original_language, genres: t.genres || [], tmdb: t.tmdb_id } : null;
+  };
   for (const id of ids) {
-    if (signal.length >= cap) break;
     const s = lookup(id);
     if (!s) continue;
     excludeIds.add(String(s.id)); // canonical spelling, for the candidate pass
+    if (signal.length >= cap || abandoned(id)) continue;
     const t = tmdbCache[`${mode}:${s.id}`];
     const genres = Array.isArray(t?.genres) && t.genres.length ? ` — ${t.genres.join("/")}` : "";
     const lang = t?.original_language ? ` [${t.original_language}]` : "";
     const curated = freshUp.has(String(id)) ? " (liked recently)"
       : curatedFrom.has(String(id)) ? " (favorite)"
-      : likedFrom.has(String(id)) ? " (liked)" : "";
+      : likedFrom.has(String(id)) ? " (liked)" : " (watched)";
+    if (curated === " (watched)") { const f = factsOf(id); if (f) playedFacts.push(f); }
     signal.push(`${s.name} (${t?.year || s.year || "?"})${genres}${lang}${curated}`);
   }
-  return { signal, excludeIds, disliked };
+  // The whole picture, however long the history: language and genre shares over
+  // every thumbs-up (two copies of one title count once), what was thumbed down.
+  const dedupe = (list) => {
+    const seenT = new Set();
+    return list.map(factsOf).filter((f) => f && (!f.tmdb || (!seenT.has(f.tmdb) && seenT.add(f.tmdb))));
+  };
+  const likeFacts = dedupe(upList);
+  const stats = tasteStatsLib.buildStats({ likes: likeFacts, downs: dedupe(downs), played: playedFacts });
+  return { signal, excludeIds, disliked, stats, statsLine: tasteStatsLib.describe(stats, likeFacts.length + playedFacts.length) };
 }
 
 // Candidate pool the model may pick from: TMDB-matched catalog items
@@ -14375,7 +14409,7 @@ function tasteSignalFor(state, mode, cap = 50) {
 // (lib/ai.js drops any id outside it), which is what makes the kid
 // gating airtight: a kid profile's pool never contained the R-rated
 // item in the first place.
-function tasteCandidatesFor(state, profile, mode, excludeIds, cap = 150) {
+function tasteCandidatesFor(state, profile, mode, excludeIds, cap = 150, stats = null) {
   const ix = indexes[mode];
   const modeKeys = (() => {
     const own = state.filter?.groups?.[mode];
@@ -14388,12 +14422,16 @@ function tasteCandidatesFor(state, profile, mode, excludeIds, cap = 150) {
   const kidBlocked = makeKidsBlocker(profile);
   const pool = [];
   const seenTmdb = new Set();
+  // Another copy of an excluded title (4K / HD, an alternate) is excluded too.
+  const excludeTmdb = new Set();
+  for (const id of excludeIds) { const t = catalogGet(ix, id)?.tmdb_id; if (t) excludeTmdb.add(t); }
   for (const s of ix.byId.values()) {
     if (s.isAlt) continue; // one entry per title
-    if (excludeIds.has(String(s.id))) continue;
+    if (excludeIds.has(String(s.id)) || (s.tmdb_id && excludeTmdb.has(s.tmdb_id))) continue;
     if (!langPass(s.name)) continue;
     const t = tmdbCache[`${mode}:${s.id}`];
     if (!t || t.source === "no-match" || !t.tmdb_id) continue;
+    if (excludeTmdb.has(t.tmdb_id)) continue;
     if (seenTmdb.has(t.tmdb_id)) continue;
     if (kidBlocked({ us_cert: effCert(t) || s.us_cert })) continue;
     if (viewingLib.offSeason(viewing, viewingContext(), t)) continue;
@@ -14401,16 +14439,31 @@ function tasteCandidatesFor(state, profile, mode, excludeIds, cap = 150) {
     pool.push({ s, t });
   }
   pool.sort((a, b) => (b.t.vote_count || 0) - (a.t.vote_count || 0));
-  // Top ~40% by audience size, rest sampled at random from the next
-  // 1500 — a pure top-N pool made every rebuild see the same titles.
-  const head = pool.slice(0, Math.floor(cap * 0.4));
-  const rest = pool.slice(head.length, head.length + 1500);
+  // With the profile's taste known, 55% of the pool is what fits it best (each
+  // language it really watches gets its share of seats, an avoided genre sinks),
+  // 15% the biggest titles, the rest sampled at random from the next 1500. A pure
+  // audience-size pool was all English blockbusters for a viewer whose likes are
+  // a fifth Hindi. Without a taste (cold start) it is 40% biggest + random.
+  const fitSeats = stats && stats.total ? Math.floor(cap * 0.55) : 0;
+  let fitted = [];
+  if (fitSeats) {
+    const avoided = tasteStatsLib.avoidedGenres(stats);
+    const scored = pool
+      .filter((p) => (p.t.vote_count || 0) >= 20)
+      .map((p) => ({ ...p, lang: p.t.original_language, fit: tasteStatsLib.fitScore(stats, { lang: p.t.original_language, genres: p.t.genres, rating: p.t.rating, votes: p.t.vote_count }, avoided) }))
+      .sort((a, b) => b.fit - a.fit);
+    fitted = tasteStatsLib.pickByLanguage(scored.slice(0, 1500), stats, fitSeats);
+  }
+  const taken = new Set(fitted.map((p) => p.t.tmdb_id));
+  const free = pool.filter((p) => !taken.has(p.t.tmdb_id));
+  const head = free.slice(0, fitSeats ? Math.floor(cap * 0.15) : Math.floor(cap * 0.4));
+  const rest = free.slice(head.length, head.length + 1500);
   const rng = seededRng(`${rotationBucket()}:${profile?.id || ""}:${mode}:${Date.now() % 997}`);
   for (let i = rest.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     [rest[i], rest[j]] = [rest[j], rest[i]];
   }
-  const sampled = [...head, ...rest.slice(0, cap - head.length)];
+  const sampled = [...fitted, ...head, ...rest.slice(0, cap - fitted.length - head.length)];
   return sampled.map(({ s, t }) => ({
     id: s.id,
     line: `${s.name} (${t.year || s.year || "?"}) — ${(t.genres || []).join("/")}` +
@@ -14503,21 +14556,22 @@ async function buildTasteForProfile(p, { interactive = false } = {}) {
         continue;
       }
     }
-    const { signal, excludeIds, disliked } = tasteSignalFor(state, mode);
+    const { signal, excludeIds, disliked, stats, statsLine } = tasteSignalFor(state, mode);
     if (signal.length + disliked.length < 3) continue; // not enough taste signal (likes/dislikes count)
     // Don't re-pick what the last few rebuilds already surfaced (5d),
     // unless that would starve the pool.
     const prevHist = tasteProfiles[p.id]?.history?.[mode] || {};
     const histCut = Date.now() - 5 * 86400000;
     const recentShown = new Set(Object.entries(prevHist).filter(([, t]) => t > histCut).map(([id]) => id));
-    let candidates = tasteCandidatesFor(state, p, mode, new Set([...excludeIds, ...recentShown]));
-    if (candidates.length < 60) candidates = tasteCandidatesFor(state, p, mode, excludeIds);
+    let candidates = tasteCandidatesFor(state, p, mode, new Set([...excludeIds, ...recentShown]), 150, stats);
+    if (candidates.length < 60) candidates = tasteCandidatesFor(state, p, mode, excludeIds, 150, stats);
     if (!candidates.length) continue;
     const res = await ai.buildTasteProfile({
       profileName: p.nick || p.id,
       signal,
       disliked,
       candidates,
+      statsLine,
       interactive,
       calendar: viewingText({ time: false }),
     });
@@ -14807,6 +14861,32 @@ function openedKeys(state, mode) {
 }
 const isOpened = (set, s) => set.has(String(s.id)) || (!!s.tmdb_id && set.has(`t${s.tmdb_id}`));
 
+// What this profile already judged or queued in one mode (thumbs either way, favourites,
+// Watch Later): catalog ids plus "t<tmdb>" so another copy of the title counts too.
+function ratedKeys(state, mode) {
+  const out = new Set();
+  const ix = indexes[mode];
+  for (const list of [state.feedback?.down?.[mode], state.feedback?.up?.[mode], state.favorites?.[mode], state.myList?.[mode]]) {
+    for (const id of list || []) {
+      out.add(String(id));
+      const t = ix && catalogGet(ix, id)?.tmdb_id;
+      if (t) out.add(`t${t}`);
+    }
+  }
+  return out;
+}
+const isRated = isOpened;
+
+// A title a recommendation must not offer again: played, finished, judged, queued, hidden
+// or "seen it". Built once per request, then asked per stream.
+function recommendedBefore(state, mode, hidden) {
+  const opened = openedKeys(state, mode);
+  const rated = ratedKeys(state, mode);
+  const snooze = state.seenSnooze?.[mode] || {};
+  const now = Date.now();
+  return (s) => !!s && (isOpened(opened, s) || isRated(rated, s) || snooze[s.id] > now || (hidden ? hidden(mode, s.id) : false));
+}
+
 // ── Holiday titles (lib/viewing-context.js) ─────────────────────────────────
 // What a title is for never depends on the date, so it is worked out once per
 // TMDB entry; warm it in chunks so no request pays for the whole cache.
@@ -14932,9 +15012,10 @@ function weeklyGate(profile, mode) {
   const hidden = historyLib.hiddenFilter(state.hidden, (m, id) => indexes[m]?.byId?.get(id)?.tmdb_id || null);
   const opened = openedKeys(state, mode);
   // Already judged either way (thumbs, favourites): not a discovery.
-  const rated = new Set([...(state.feedback?.down?.[mode] || []), ...(state.feedback?.up?.[mode] || []), ...(state.favorites?.[mode] || [])].map(String));
+  // Already judged either way (thumbs, favourites, Watch Later), under any copy of the title.
+  const rated = ratedKeys(state, mode);
   const now = Date.now();
-  const offerable = (s) => passes(s) && !hidden(mode, s.id) && !isOpened(opened, s) && !rated.has(String(s.id))
+  const offerable = (s) => passes(s) && !hidden(mode, s.id) && !isOpened(opened, s) && !isRated(rated, s)
     && !(state.seenSnooze?.[mode]?.[s.id] > now);
   const down = new Set((state.feedback?.down?.[mode] || []).map(String));
   return {
@@ -14972,15 +15053,19 @@ function weeklySignal(profile) {
     const rows = [];
     const seen = new Set();
     const disliked = new Set((state.feedback?.down?.[mode] || []).map(String));
+    const dislikedTmdb = new Set([...disliked].map((id) => catalogGet(ix, id)?.tmdb_id).filter(Boolean));
+    const seenTmdb = new Set(); // two copies of one title (4K / HD) count once
     const add = (id, liked) => {
       const s = catalogGet(ix, id);
       if (!s || seen.has(String(s.id)) || disliked.has(String(s.id))) return;
       const t = tmdbCache[`${mode}:${s.id}`];
-      if (!t || !t.tmdb_id || kidBlocked({ us_cert: effCert(t) || null })) return;
+      if (!t || !t.tmdb_id || dislikedTmdb.has(t.tmdb_id) || seenTmdb.has(t.tmdb_id) || kidBlocked({ us_cert: effCert(t) || null })) return;
       seen.add(String(s.id));
+      seenTmdb.add(t.tmdb_id);
       rows.push({ mode, id: s.id, ref: weeklyLib.refOf(mode, s.id), name: weeklyTitle(s, t), year: t.year || s.year, liked, ...tasteFacts(t) });
     };
-    for (const id of state.feedback?.up?.[mode] || []) add(id, true);
+    // The newest thumbs-up lead (the list is oldest first), then a spread of older ones.
+    for (const id of tasteStatsLib.recentThenSpread(state.feedback?.up?.[mode] || [], 20, 10)) add(id, true);
     for (const id of state.favorites?.[mode] || []) add(id, true);
     for (const id of historyLib.recentCompleted(state, mode, 30)) add(id, false);
     per[mode] = rows.slice(0, 30);
@@ -15031,6 +15116,7 @@ async function weeklyCandidates(profile, mode, taste, cap, seed, avoid) {
   }
   return [...chosen].map(({ s, t }) => ({
     ref: weeklyLib.refOf(mode, s.id),
+    genres: t.genres || [],
     line: `${weeklyTitle(s, t)} (${t.year || s.year || "?"}) ${(t.genres || []).slice(0, 3).join("/")} [${t.original_language || "?"}] ${t.rating || ""}`.trim()
       + (occasion(t) ? ` {for ${occasion(t).name}}` : ""),
     fallbackReason: weeklyLib.affinity(taste, tasteFacts(t)).reason || (t.genres?.[0] ? `Well rated ${t.genres[0].toLowerCase()}` : "Well rated"),
@@ -15065,7 +15151,7 @@ function generateWeekly(profile, slotKey) {
       return "thin";
     }
     const state = getProfileState(profile.id);
-    const disliked = ["movie", "series"].flatMap((mode) => (state.feedback?.down?.[mode] || []).slice(0, 10)
+    const disliked = ["movie", "series"].flatMap((mode) => discoverLib.newestFirst(state.feedback?.down?.[mode], 10)
       .map((id) => catalogGet(indexes[mode], id)).filter(Boolean).map((s) => weeklyTitle(s, tmdbCache[`${mode}:${s.id}`])));
     const raw = await ai.buildWeeklySet({
       signal: signal.map((x) => ({ id: x.ref, line: `${x.name} (${x.year || "?"}) ${x.genres.join("/")} [${x.lang || "?"}] ${x.liked ? "liked" : "finished"}` })),
@@ -15169,7 +15255,8 @@ function weeklyShelvesFor(profile, mode) {
     .map((sh) => ({
       title: sh.title,
       streams: [...new Set(sh.ids.map((id) => gate.resolve(id)).filter(Boolean))]
-        .filter((s) => !viewingLib.offSeason(viewing, ctx, tmdbCache[`${mode}:${s.id}`])),
+        .filter((s) => !viewingLib.offSeason(viewing, ctx, tmdbCache[`${mode}:${s.id}`]))
+        .filter((s) => weeklyLib.fitsShelf(weeklyLib.shelfGenres(sh.title), tmdbCache[`${mode}:${s.id}`]?.genres)),
     }))
     .filter((sh) => sh.streams.length >= weeklyLib.SHELF_MIN);
 }
@@ -16918,16 +17005,35 @@ app.get("/api/similar/:mode/:id", (req, res) => {
     };
   };
 
+  // Titles the profile removed ("Not interested") or thumbed down are not suggested next to anything.
+  const rejectedSimilar = historyLib.hiddenFilter(userState.hidden, (m, id) => indexes[m]?.byId?.get(id)?.tmdb_id || null);
+  const thumbedDown = new Set((userState.feedback?.down?.[mode] || []).map(String));
   const passes = (s, seenTmdb) => {
     if (!s.tmdb_id || seenTmdb.has(s.tmdb_id)) return false;
     if (!titleLangPasses(s.name)) return false;
     if (isKidBlocked(s)) return false;
+    if (rejectedSimilar(mode, s.id) || thumbedDown.has(String(s.id))) return false;
     return true;
+  };
+  // The catalog ships a title in several copies (4K, camera, dub): the one this
+  // profile would be shown on Home stands for it, never whichever listed first.
+  const variantPick = makeVariantHider(ix, (m) => titleLangPasses(m.name) && !isKidBlocked(m), null);
+  const nativeCopy = (s) => {
+    const r = variantPick.resolve(s);
+    return r && !isKidBlocked(r) ? r : s;
+  };
+  // TMDB's "similar" list is keyword soup (an obscure 1970 film for a 2016 blockbuster):
+  // only titles people have rated enough, rated decently, and sharing a genre with the seed.
+  const seedGenres = new Set(seedTmdb.genres || []);
+  const worthSimilar = (s) => {
+    const t = tmdbCache[`${mode}:${s.id}`];
+    if (!t || (t.vote_count || 0) < 150 || (t.rating || 0) < 5.8) return false;
+    return !seedGenres.size || (t.genres || []).some((g) => seedGenres.has(g));
   };
 
   // TMDB-id list → panel items, preserving TMDB's order, deduping,
   // capped at 20. Shared between recommendations[] and similar[].
-  const resolveTmdbIds = (tmdbIds) => {
+  const resolveTmdbIds = (tmdbIds, worth = null) => {
     if (!tmdbIds || !tmdbIds.length) return [];
     const want = new Set(tmdbIds);
     const found = new Map();
@@ -16935,10 +17041,12 @@ app.get("/api/similar/:mode/:id", (req, res) => {
     for (const s of ix.byId.values()) {
       if (!want.has(s.tmdb_id)) continue;
       if (!passes(s, seen)) continue;
-      if (!found.has(s.tmdb_id)) found.set(s.tmdb_id, s);
+      const copy = nativeCopy(s);
+      if (worth && !worth(copy)) continue;
+      if (!found.has(s.tmdb_id)) found.set(s.tmdb_id, copy);
       seen.add(s.tmdb_id);
     }
-    return tmdbIds
+    return [...new Set(tmdbIds)]
       .map(tid => found.get(tid))
       .filter(Boolean)
       .slice(0, 20)
@@ -16956,7 +17064,7 @@ app.get("/api/similar/:mode/:id", (req, res) => {
       if (!t || t.collection?.id !== colId) continue;
       if (!passes(s, seen)) continue;
       seen.add(s.tmdb_id);
-      out.push(s);
+      out.push(nativeCopy(s));
     }
     out.sort((a, b) => (parseInt(a.year, 10) || 0) - (parseInt(b.year, 10) || 0));
     return out.slice(0, 20).map(tile);
@@ -16976,40 +17084,33 @@ app.get("/api/similar/:mode/:id", (req, res) => {
       if (!t.directors.some(d => dirSet.has((d || "").toLowerCase()))) continue;
       if (!passes(s, seen)) continue;
       seen.add(s.tmdb_id);
-      out.push(s);
+      out.push(nativeCopy(s));
     }
     out.sort((a, b) => (parseInt(b.year, 10) || 0) - (parseInt(a.year, 10) || 0));
     return { name: seedDirs[0], items: out.slice(0, 20).map(tile) };
   })();
 
   const recItems = resolveTmdbIds(seedTmdb.recommendations);
-  const similarItems = resolveTmdbIds(seedTmdb.similar);
+  const similarItems = resolveTmdbIds(seedTmdb.similar, worthSimilar);
 
   // Display order: collection → recommendations → director → similar.
   // Hide rails below MIN_RAIL items so the user isn't shown an
-  // almost-empty strip.
+  // almost-empty strip. A title shows in the first rail that has it, not in
+  // two strips of one page.
   const MIN_RAIL = 5;
   const rails = [];
-  if (collectionItems.length >= MIN_RAIL) {
-    rails.push({
-      kind: "collection",
-      title: `More from ${seedTmdb.collection.name}`,
-      items: collectionItems,
-    });
-  }
-  if (recItems.length >= MIN_RAIL) {
-    rails.push({ kind: "recommendations", title: "More Like This", items: recItems });
-  }
-  if (directorRail.items.length >= MIN_RAIL) {
-    rails.push({
-      kind: "director",
-      title: `More by ${directorRail.name}`,
-      items: directorRail.items,
-    });
-  }
-  if (similarItems.length >= MIN_RAIL) {
-    rails.push({ kind: "similar", title: "You might also like", items: similarItems });
-  }
+  const onPage = new Set();
+  const fresh = (items) => items.filter((it) => !it.tmdb_id || !onPage.has(it.tmdb_id));
+  const addRail = (kind, title, items) => {
+    const list = fresh(items);
+    if (list.length < MIN_RAIL) return;
+    for (const it of list) if (it.tmdb_id) onPage.add(it.tmdb_id);
+    rails.push({ kind, title, items: list });
+  };
+  if (collectionItems.length >= MIN_RAIL) addRail("collection", `More from ${seedTmdb.collection.name}`, collectionItems);
+  addRail("recommendations", "More Like This", recItems);
+  if (directorRail.items.length >= MIN_RAIL) addRail("director", `More by ${directorRail.name}`, directorRail.items);
+  addRail("similar", "You might also like", similarItems);
 
   // 10 min cache. Similar rails are TMDB-derived and stable across this
   // window. private keeps it per-user so kid-cert / language gates aren't
