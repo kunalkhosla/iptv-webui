@@ -1375,6 +1375,7 @@ function gridTitleFor(id) {
       .find(r => r.category_id === id);
     if (rail) return rail.title;
   }
+  if (typeof kbTitles !== "undefined" && kbTitles[id]) return kbTitles[id];
   const cat = ms().categories.find(c => String(c.category_id) === String(id));
   return cat ? cat.category_name : "";
 }
@@ -1931,6 +1932,7 @@ function renderRails() {
   // before the rails. Skipped on Live (the TV Guide has its own
   // chip strip).
   el.rails.appendChild(renderBrowseChipStrip(mode));
+  if ((mode === "movie" || mode === "series") && typeof kbEntryStrip === "function") el.rails.appendChild(kbEntryStrip(mode));
   if (typeof renderSportsStrips === "function") renderSportsStrips();
 
   // ── Server-built rails path ───────────────────────────────────────
@@ -1989,7 +1991,11 @@ function renderRails() {
         snoozable: r.snoozable,
         hideable: r.title === "Continue Watching",
         // The picks have their own screen (all 8, reasons, refresh).
-        onSeeAll: r.category_id === "__rail-weekly-picks" && typeof openWeeklyPicks === "function" ? openWeeklyPicks : null,
+        onSeeAll: r.category_id === "__rail-weekly-picks" && typeof openWeeklyPicks === "function" ? openWeeklyPicks
+          : r.category_id === "__rail-for-you-two" && typeof kbOpenForYouTwo === "function" ? () => kbOpenForYouTwo(mode)
+          : String(r.category_id || "").startsWith("__rail-list-curated-") && typeof kbOpenLists === "function" ? () => kbOpenLists(mode, r.category_id.slice("__rail-list-curated-".length))
+          : null,
+        trend: r.category_id === "__rail-trending" && typeof kbTrendControl === "function" ? kbTrendControl(mode, r) : null,
         // Chip filters can thin the list; the numbers stay the server's.
         numbered: !!r.numbered,
       }));
@@ -2247,7 +2253,7 @@ function renderBrowseChipStrip(mode) {
   return bar;
 }
 
-function renderRail({ title, items, navId, total, hideable, onSeeAll, blurb, snoozable, numbered }) {
+function renderRail({ title, items, navId, total, hideable, onSeeAll, blurb, snoozable, numbered, trend }) {
   const sec = document.createElement("section");
   sec.className = "rail";
   if (navId) sec.dataset.rail = String(navId);
@@ -2259,6 +2265,7 @@ function renderRail({ title, items, navId, total, hideable, onSeeAll, blurb, sno
   h.textContent = title;
   if (blurb) h.title = blurb;
   header.appendChild(h);
+  if (trend) header.appendChild(trend);
   // Total count next to the title (server-supplied; falls back to
   // the visible item count). Surfaces "this rail has 47 things" so
   // the user knows to click See all when only 12 fit.

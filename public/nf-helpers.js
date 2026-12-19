@@ -273,7 +273,7 @@
     const themedRank = (r) => {
       const c = id(r);
       if (c.startsWith("__rail-shelf-") || c === "__rail-hidden-gems") return 1;
-      if (c === "__rail-top10" || c === "__rail-family" || c === "__rail-surround" || c.startsWith("__rail-list-")) return 2;
+      if (c === "__rail-trending" || c === "__rail-top10" || c === "__rail-family" || c === "__rail-surround" || c.startsWith("__rail-list-")) return 2;
       return 0;
     };
     const isCategory = (r) => /^\d+$/.test(id(r));

@@ -9453,7 +9453,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   // Collections by country and era: a few shelves a visit on the Movies and Series tabs
   // (the apps' calm Home never shows them; the index opens from the tab).
   if (weekly) {
-    try { rails.splice(Math.min(gemsSlot + (gemsRail ? 1 : 0) + 1, rails.length), 0, ...(discoverHooks.geoRails?.(req, mode, visitSeed, seededRng) || [])); }
+    try { rails.splice(Math.min(gemsSlot + (gemsRail ? 1 : 0) + 1, rails.length), 0, ...(discoverHooks.geoRails?.(req, mode, visitSeed, seededRng, wantedRail) || [])); }
     catch (e) { console.warn(`[home] country shelves: ${e.message}`); }
   }
 

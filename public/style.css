@@ -4452,3 +4452,11 @@ button.sp-row:hover { background: var(--bg-3); border-color: var(--line); }
 /* Kid profiles: certificate badges only (no star ratings, no AI verdicts, no match / record tools). */
 .kid-profile .rating-badge, .kid-profile .meta-rating, .kid-profile #series-worth-btn, .kid-profile #series-worth,
 .kid-profile #guide-matches-btn, .kid-profile #guide-recordings-btn, .kid-profile #search-ask { display: none !important; }
+
+/* Trending now: India | US toggle, and the Browse entry row (browse-more.js) */
+.rail-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--line); margin-left: 4px; }
+.rail-seg-btn { background: transparent; border: 0; color: var(--fg-dim); font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.02em; padding: 3px 12px; border-radius: 999px; cursor: pointer; }
+.rail-seg-btn:hover { color: var(--fg); }
+.rail-seg-btn[aria-pressed="true"] { background: var(--accent); color: #1b1712; }
+.browse-entries { padding-top: 0; }
+.kb-group { font-family: var(--font-display); font-weight: 400; font-size: 18px; letter-spacing: 0.02em; margin: 16px 0 2px; color: var(--fg); }
