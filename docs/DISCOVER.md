@@ -271,3 +271,58 @@ Camera copies (CAM / TS / HDCAM) are hidden from New for you and Now on Khouch (
 also keeps waiting for a real copy instead of landing on one).
 
 "See all" on the two day-gated Home rails (`?rail=__rail-list-curated-*`, `__rail-for-you-two`) answers only while the rail is on Home; clients should open the Lists / For you two entries (above) for a full view.
+
+## Trending now
+
+TMDB's own popularity lists for India and the US, mapped onto the titles the catalog has. Owner account
+only; no model call and no provider call. Code: `lib/trending.js`, `lib/discover-routes.js`.
+
+| Route | |
+|---|---|
+| `GET /api/trending?mode=movie\|series\|all&region=IN\|US` | `{ available, mode, region, regions: [{id,name}], total, listed, matched, items }`. `region` defaults to the profile's remembered choice, else India for a household that picked an Indian language, else the US. `all` weaves movies and series (a movie first). `listed` = ids TMDB gave, `matched` = of those the catalog has (before this profile's gates). Items are the usual tiles with `reason` "#3 in India" (shown only on the full list) |
+| `POST /api/trending/region` `{ region }` | `{ ok, region }`: remembered per profile on the server (`data/trend-prefs.json`), so every device agrees |
+
+| Region | Sources (TMDB), blended by reciprocal rank |
+|---|---|
+| IN | `discover` with origin country IN, most popular, released in the last 400 days (movies) / 900 (series); `trending/week` kept to Indian original languages |
+| US | `trending/week` kept to English originals; `discover` with origin country US and English, same date window |
+
+- Cached 8 hours in `data/trending-cache.json` (6 pages of 20 per source). A stale list still answers while a fresh one
+  is fetched; a failed fetch is retried after 10 minutes. Warmed 2.5 minutes after boot.
+- A title is offered only when the catalog has it (TMDB id match), the profile's language and certificate gates pass,
+  the copy is native (a dub never counts) and not a camera copy (CAM / TS), and it is not watched, started, hidden,
+  thumbed down or marked "never heard of".
+- Home: one rail, `__rail-trending`, title "Trending now", 20 tiles, with `region` and `regions` on the rail. With
+  fewer than 6 matches in the chosen region the other region is shown instead; with fewer than 6 in both, no rail.
+  The phone and TV apps join the movie and series rails into one (movie, series, movie ...) and put an India | US toggle
+  on it; the Movies and Series tabs show the rail for their own kind. The toggle calls `POST /api/trending/region`, then
+  `GET /api/trending?mode=all`. See all (`?rail=__rail-trending`) is the full list, up to 40.
+
+## Collections by country and era
+
+Shelves such as "90s Bollywood", "Korean thrillers", "Punjabi comedies", "2000s Hindi romance", "British crime", built from
+the catalog's real clusters. Owner account only; deterministic, no model call. Code: `lib/geo-shelves.js`,
+`lib/origin-sets.js`, `lib/discover-routes.js`.
+
+| Route | |
+|---|---|
+| `GET /api/shelves/index?mode=movie\|series` | `{ available, mode, total, groups: [{ id, name, shelves: [{ id, title, count, group, rail }] }] }`: every shelf this profile can be offered, grouped by country / language (best group first, up to 30 shelves each, best first) |
+| `GET /api/shelves/{id}?mode=` | `{ id, title, mode, total, hidden_watched, items }`: the full grid (up to 200, best first, unwatched only). 404 for a shelf the profile has no 12 titles for |
+| `GET /api/home/{movie\|series}` | up to 4 shelves per visit as rails `__rail-geo-<id>` (20 tiles, `total` = full grid, `geo: true`); `?rail=__rail-geo-<id>` is the full grid |
+
+- Cluster = group x genre and/or decade. Group = the title's original language (TMDB `original_language`; a dub never
+  counts) except English, which is only "British" when TMDB lists Britain as its origin (`data/origin-sets.json`, the
+  1000 most voted GB-origin English titles per kind, refreshed every 14 days); other English titles have no shelf.
+  Decades: Classic (before 1980), 80s, 90s, 2000s, 2010s, 2020s.
+- A title qualifies with a rating of 5.5+, a vote floor by language (English 150, Hindi 60, Punjabi 10, others 60 or
+  less), a year, and for movies 40+ minutes and not "TV Movie". A shelf needs 12 unwatched titles this profile may see
+  (language, certificate and Not-interested gates, native copy, no camera copy); a decade that is almost the whole genre
+  (within 15%) is not its own shelf.
+- Titles: `[decade] [Hindi|Korean|...] [genre phrase]`, or "90s Bollywood" / "2010s Korean films" / "Korean series" with no
+  genre. Plural genres stay as they are ("Korean thrillers", "Punjabi comedies"), mass nouns get a kind word on series
+  ("British crime series").
+- Order: 0.5 taste (the profile's lean to the language and genre) + 0.35 quality (mean rating of the shelf's best 12)
+  + 0.15 size. A visit shows 4 of the best 28, seeded like the rest of the visit (a new set after about 8 minutes idle),
+  no two from one group while others remain. Titles inside a shelf: weighted rating, fame, the profile's lean.
+- The apps' calm Home never shows `__rail-geo-` rails; the Movies and Series tabs show them, each header opens the grid
+  (See all), and "All collections by country and era" opens the index.

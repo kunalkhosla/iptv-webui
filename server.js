@@ -8778,6 +8778,15 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     }
   }
 
+  // Trending now (docs/DISCOVER.md): TMDB's India / US lists, matched to the catalog. One Home rail
+  // (the apps join the movie and series ones); the Movies and Series tabs show it per kind.
+  if (weekly) {
+    try {
+      const trend = discoverHooks.trendingRail?.(req, mode);
+      if (trend) rails.push({ ...trend, items: [...trend.items] });
+    } catch (e) { console.warn(`[home] trending: ${e.message}`); }
+  }
+
   // Top 10 in your house — this household's own viewing over the last 30
   // days (lib/top10.js, docs/TOP10.md). The movie payload also carries the
   // movies + series list the apps' mixed Home shows.
@@ -9439,6 +9448,13 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       const list = discoverHooks.curatedRail?.(req, mode);
       if (list) rails.splice(Math.min(gemsSlot + (gemsRail ? 1 : 0), rails.length), 0, list);
     } catch (e) { console.warn(`[home] curated list: ${e.message}`); }
+  }
+
+  // Collections by country and era: a few shelves a visit on the Movies and Series tabs
+  // (the apps' calm Home never shows them; the index opens from the tab).
+  if (weekly) {
+    try { rails.splice(Math.min(gemsSlot + (gemsRail ? 1 : 0) + 1, rails.length), 0, ...(discoverHooks.geoRails?.(req, mode, visitSeed, seededRng) || [])); }
+    catch (e) { console.warn(`[home] country shelves: ${e.message}`); }
   }
 
   // Per-category rails. Order: categories the profile actually plays
@@ -17824,6 +17840,8 @@ require("./lib/discover-routes")(app, {
   express, ai, indexes, currentAccount, isOwnerAccount, tmdbCache, tmdbVersion: () => tmdbCacheVersion,
   getProfileState, findProfile, makeKidsBlocker, vodGateFor, vodCert, vodTile, makeVariantHider, startedIdsFor,
   effCert, cleanPanelTitle, suffixOf, LANG_TAG_TO_ISO, tasteProfiles, historyLib, trailerCache, trailerPrefetch,
+  // TMDB with a cache-buster per 6 h, so the trending lists are not served from the 24 h call cache.
+  tmdbFresh: (action, params) => tmdb(action, { ...params, cb: String(Math.floor(Date.now() / 21_600_000)) }),
   trailerAllowKey, scheduleUserStateSave, makeJsonSaver, DATA_DIR, TMDB_IMG_BASE, searchIsDescriptive,
   householdProfiles, watchOptions, watchViewer, viewing, viewingContext, notePendingListAdd, dropPendingListAdd,
   pinLocked: (p) => isAdultProfile(p) && pinProfilesOf(p?.ownerUserId).length > 0,
