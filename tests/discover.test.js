@@ -193,6 +193,26 @@ test("reel: no duplicates, no more than asked, neighbours differ", () => {
   for (let i = 1; i < out.length; i++) assert.notEqual(out[i].genres[0], out[i - 1].genres[0]);
 });
 
+test("trailer feed: buckets in turn, no duplicates, empty buckets fall through", () => {
+  const mk = (b, n, g) => Array.from({ length: n }, (_, i) => ({ key: `${b}${i}`, uid: `${b}:${i}`, score: 5, genres: [g(i)] }));
+  const cycle = (i) => ["Drama", "Comedy", "Action"][i % 3];
+  const out = d.chooseFeed({ fresh: mk("f", 6, cycle), picks: mk("p", 8, cycle), native: mk("n", 6, cycle) }, { n: 12, rng: () => 0.5 });
+  assert.equal(out.length, 12);
+  assert.equal(new Set(out.map((c) => c.key)).size, 12);
+  for (const b of ["fresh", "picks", "native"]) assert.ok(out.some((c) => c.bucket === b), b);
+  assert.deepEqual(out.slice(0, 3).map((c) => c.bucket), ["fresh", "picks", "native"]);
+  for (let i = 1; i < out.length; i++) assert.notEqual(out[i].genres[0], out[i - 1].genres[0]);
+  // Same title offered by two buckets (or two trailers of one title) appears once.
+  const dup = d.chooseFeed({ fresh: [{ key: "a", uid: "movie:1", score: 3, genres: ["X"] }], picks: [{ key: "a", uid: "movie:1", score: 3, genres: ["X"] }, { key: "b", uid: "movie:1", score: 3, genres: ["X"] }], native: [] }, { n: 5, rng: () => 0.5 });
+  assert.equal(dup.length, 1);
+  // Nothing in a bucket: the others fill the page; nothing at all: an empty page.
+  const onlyPicks = d.chooseFeed({ fresh: [], picks: mk("p", 4, cycle), native: [] }, { n: 3, rng: () => 0.5 });
+  assert.equal(onlyPicks.length, 3);
+  assert.deepEqual(d.chooseFeed({ fresh: [], picks: [], native: [] }, { n: 5 }), []);
+  // A lone genre is still offered back to back.
+  assert.equal(d.chooseFeed({ fresh: [], picks: mk("p", 3, () => "Drama"), native: [] }, { n: 3 }).length, 3);
+});
+
 test("a submitted search is a request only when it reads like one", () => {
   for (const q of ["funny hindi movie", "something like Fauda", "movies like Sholay", "what should we watch?", "under 2 hours", "movie night with the kids", "korean drama"]) {
     assert.ok(d.looksLikeRequest(q), q);

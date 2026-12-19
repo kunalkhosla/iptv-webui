@@ -145,6 +145,29 @@ profile whose trailer is **already cached** ([TRAILERS](TRAILERS.md)), each with
 starts a download. When few are cached the server queues some more (YouTube
 via yt-dlp, never the provider); `preparing` says how many.
 
+## Trailer feed (phone)
+
+`GET /api/trailer-feed?n=8&exclude=movie:1,series:2` (n 1-15, exclude up to 300 keys) returns one
+page for the full-screen vertical trailer feed on the phone: `{ items, preparing, uncached }`.
+Titles come from three buckets taken in turn (`chooseFeed` in `lib/discover.js`): **new** (released
+in the last 120 days for movies / 90 for series, newest weigh more), **picks** (taste score: liked
+genres, `tasteProfiles` picks, rating, occasion) and **native** (the profile's own browse
+languages other than English). Never a title the profile has seen, rated, hidden, put on Watch
+Later or skipped (Teach `skip`); kid profiles only get what their certificates allow
+(`profileView().view` + `trailerAllowKey`). Neighbours differ in first genre; one trailer or title
+once per page.
+
+Each item is a normal Discover tile plus `title`, `plot`, `backdrop`, `trailer_key`, `url`
+(`/api/trailer/{key}.mp4?cached=1`, full trailer with audio), `preview` (`/api/trailer/{key}/preview.mp4`,
+the ~30 s clip; append `?audio=1` for sound; the phone uses it on cellular), `cached`, `language`
+(name), `release_date`, `source` (`fresh` / `picks` / `native`) and `reason` ("New", "Picked for you"
+or genres). Cached trailers fill the page; when fewer than `n` are cached, up to 2 not yet fetched
+ones follow (`cached: false`, `url` without `cached=1`: the request waits for the download) and all
+wanted ones are queued for the background prefetch (YouTube only, never the provider).
+
+The phone answers with the Teach API: heart / right-swipe = `watch`, "Not for me" = `no`; skipping
+sends nothing (the client keeps a session `exclude` list).
+
 ## Quota
 
 | Env | Default | |

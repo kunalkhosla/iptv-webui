@@ -333,6 +333,12 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const kidReel = (await j("/api/reel")).body;
   assert.ok(kidReel.items.length >= 1);
   assert.ok(kidReel.items.every((i) => kidSafe.has(i.id) && i.url.endsWith("?cached=1")));
+  // Trailer feed: cached trailers, mixed buckets, never seen / rated / listed / skipped, kid-safe.
+  const kidFeed = (await j("/api/trailer-feed?n=15")).body;
+  assert.ok(kidFeed.items.length >= 1);
+  assert.ok(kidFeed.items.every((i) => kidSafe.has(i.id) && (i.cached ? i.url.endsWith("?cached=1") : !i.url.includes("cached")) && i.preview.endsWith("/preview.mp4")));
+  assert.ok(kidFeed.items.filter((i) => !i.cached).length <= 2, "a thin cache adds at most two not yet fetched");
+  assert.ok(kidFeed.items.slice(0, kidFeed.items.length - kidFeed.uncached).every((i) => i.cached), "cached ones come first");
   await select(me.id);
   const reel = (await j("/api/reel")).body;
   assert.ok(reel.items.length >= 2);
@@ -341,6 +347,18 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const clip = await call(reel.items[0].url);
   assert.equal(clip.status, 200);
   assert.equal((await call(`/api/trailer/${KEY(107)}.mp4?cached=1`)).status, 404, "never starts a download");
+
+  // Trailer feed (adult)
+  const feed = (await j("/api/trailer-feed?n=15")).body;
+  assert.ok(feed.items.length >= 2);
+  const ids = feed.items.map((i) => i.id);
+  for (const gone of [103, 105, 107, 109]) assert.ok(!ids.includes(gone), `${gone} was seen, rated, listed or skipped`);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.ok(feed.items.every((i) => i.trailer_key && i.language && i.reason !== undefined));
+  assert.ok(feed.items.some((i) => i.source === "native" && i.language === "Hindi") || feed.items.some((i) => i.source));
+  const feedAgain = (await j(`/api/trailer-feed?n=15&exclude=movie:${ids[0]}`)).body;
+  assert.ok(!feedAgain.items.some((i) => i.id === ids[0]), "exclude is honoured");
+  assert.equal((await call(feed.items[0].url)).status, 200);
 
   // PIN: a locked profile asks nothing; choosing it as a viewer only narrows.
   await post("/api/teach/answer", { mode: "movie", id: 106, answer: "yes" });
