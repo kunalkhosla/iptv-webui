@@ -59,6 +59,10 @@ Headless Chromium has no H.264, so swap the `<video>` source for a local VP9 web
 | Kid profiles | `body.kid-profile`: certificate badges only (no star ratings, no Worth it?, no Ask, no match alerts / recordings buttons), Sports segment and Home Sports chip hidden, Settings hides the autoplay rows, PIN, match alerts, channel remote and the Server group. |
 | Live guide | One pill style for the toolbar actions; the now line is ochre. |
 
+## Browse: Trending now, collections, Lists, For you two
+
+`browse-more.js` (docs/DISCOVER.md): on the Movies and Series pages a Browse row under the chip strip has "Collections by country and era", "Lists" and "For you two" (the last two only when the server has them for this profile; kids never get For you two). The screens are dialogs like This week's picks (poster rows, reason lines only here); Lists has a Hide watched toggle (default on). A collection opens that shelf's full grid (the usual See all view). The "Trending now" rail carries an India | US toggle in its header (`POST /api/trending/region`, remembered on the server). Country and era shelf rails (`__rail-geo-`) appear on the Movies / Series pages next to the other rails. See all on the For you two and list Home rails opens those dialogs.
+
 ## Remaining gaps (web vs Android)
 
 - Person pages and "Not on Khouch yet" need real TMDB data; only the empty shells were exercised against the fake stack.
