@@ -167,3 +167,77 @@ hourly caps ([AI_BACKEND](AI_BACKEND.md)).
 | AI picks in Search, "Worth it?" personal lines | cached ones from before the last answer are no longer used |
 
 The For You signal puts the newest 25 thumbs-ups first (tagged "liked recently") and the 40 newest dislikes, so fresh answers outweigh years of history.
+
+## Lists and For you two
+
+Server only needs the owner account (TMDB cache) and an adult or child profile with
+a profile selected. Kid profiles get lists through their certificate filter and
+never get For you two. No model call, no provider call: both are deterministic over
+the catalog snapshot and cost nothing. Code: `lib/curated-lists.js` (rules),
+`lib/discover-routes.js` (routes, Home hooks), `lib/best-picture-winners.json`
+(Oscar Best Picture winners by title and film year, matched to the catalog by title
+and a year within one).
+
+### Lists
+
+| Route | |
+|---|---|
+| `GET /api/curated-lists` | `{ available, lists: [{ id, title, blurb, modes, counts: {movie, series}, totals }] }`. `counts` = not yet watched, `totals` = incl. watched. A list with fewer than 4 titles in a mode is not offered in it. 401 without a profile |
+| `GET /api/curated-lists/{id}?mode=movie\|series&include_watched=1` | `{ id, title, blurb, mode, modes, include_watched, total, hidden_watched, items }`. Items are the usual tiles plus `reason` ("Best Picture, 2019", "#3 top rated") and `watched: true` when included. 404 for an unknown id |
+
+| List id | What |
+|---|---|
+| `best-picture` | Movies. Oscar winners the catalog has, newest first |
+| `top-rated` | Movies and series. TMDB rating 7.6+ (7.2+ outside English) with a vote floor per original language (English 1500, Hindi 300, Punjabi 40, others 400), ranked by Bayesian weighted rating, top 120, native title language |
+| `top-rated-<iso>` | Same, one non-English original language, for each language the household onboarded (e.g. `top-rated-hi`) |
+
+Watched titles are left out by default (`hidden_watched` says how many); the toggle is
+`include_watched=1`. Every title also passes the profile's language, category, Not
+interested and kid-certificate gates; dubs never count as a language.
+
+### Home rail
+
+One list as a Home rail about one day in three (stable for the day, a different list
+each time): `category_id: "__rail-list-curated-<id>"`, title e.g. "Best Picture
+winners you can watch", up to 20 unwatched titles, only with 6+. Clients treat it as
+a themed rail (the `__rail-list-` prefix is already in the calm-Home cap).
+
+### For you two
+
+| Route | |
+|---|---|
+| `GET /api/for-you-two?mode=movie\|series` | `{ available, reason?, partner: {id, nick}, remembered, on_home, items }`. `reason` when unavailable: `kid`, `pin_lock`, `no_partner`, `not_owner`, `no_profile`. Items: up to 20 tiles with `reason` ("Drama, one you both lean to") |
+
+- Partner: the adult this profile chose in Ask's "watching with" in the last 90 days
+  (the server remembers it: `userState.watchWith`), else the only other adult in the
+  household. Two or more other adults and no choice: no rail.
+- Never offered to a child, to a child as partner, or when the account has a PIN lock
+  (another adult's taste is not shown; same rule as Ask).
+- Ranking: the Ask blend (`lib/watching-with.js groupScore`: least keen viewer and the
+  average, plus rating and fame). Excluded: anything either has watched, started,
+  thumbed down or hidden. Both profiles' own language and certificate gates must pass,
+  so the title is native in a language both onboarded. Reasons name a shared genre,
+  never a title the other person liked. At most 5 per first genre.
+- On Home (`__rail-for-you-two`, title "For you two, with <nick>"): only when `on_home`
+  (evening 17:00 to 05:00, or the partner was chosen before) and 4+ titles; it takes
+  Tonight's pick's place. `/api/for-you-two` itself ignores the time window, for a
+  Browse entry.
+
+### Reasons on Weekly picks and New for you
+
+Each reason already names a title the profile liked or finished ("Like Jolly LLB 3,
+which you liked", "From the director of ..."); there is no separate "Because you
+watched" rail. New: New for you now rotates the named title across the rail
+(least-named first), and Weekly picks keep a model reason for at most two picks per
+loved title (the grounded line replaces the rest).
+
+### Contract notes for clients
+
+| Surface | Source | Model calls | Cache |
+|---|---|---|---|
+| Lists index, list | `/api/curated-lists` | none | rankings per catalog snapshot (10 min); `no-store` |
+| Home list rail | `/api/home/*` | none | 10 min per profile / mode / day |
+| For you two entry, Home rail | `/api/for-you-two`, `/api/home/*` | none | Home: 10 min per profile / mode / day part |
+
+Camera copies (CAM / TS / HDCAM) are hidden from New for you and Now on Khouch (Notify-me
+also keeps waiting for a real copy instead of landing on one).

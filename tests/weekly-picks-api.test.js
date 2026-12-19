@@ -144,7 +144,9 @@ test("weekly picks, shelves, new for you, hidden gems", { timeout: 120_000 }, as
   wk = await until("picks", async () => { const b = (await j("/api/weekly-picks")).body; return b.items.length === 8 && b; });
   const key = (p) => `${p.mode}:${p.id}`;
   assert.equal(new Set(wk.items.map(key)).size, 8);
-  assert.ok(wk.items.every((p) => p.id !== 999999 && ![100, 101, 102].includes(p.id) && p.pickReason.startsWith("Close to what you liked")));
+  assert.ok(wk.items.every((p) => p.id !== 999999 && ![100, 101, 102].includes(p.id) && p.pickReason));
+  // The model named one liked title for every pick: only the first two keep its line.
+  assert.equal(wk.items.filter((p) => p.pickReason.startsWith("Close to what you liked")).length, 2);
   assert.equal(prompts.length, 1, "one call per profile");
   assert.match(prompts[0], /liked/);
 

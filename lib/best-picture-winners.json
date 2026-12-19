@@ -1,0 +1,390 @@
+[
+{
+"year": 1927,
+"title": "Wings"
+},
+{
+"year": 1929,
+"title": "The Broadway Melody"
+},
+{
+"year": 1930,
+"title": "All Quiet on the Western Front"
+},
+{
+"year": 1931,
+"title": "Cimarron"
+},
+{
+"year": 1932,
+"title": "Grand Hotel"
+},
+{
+"year": 1933,
+"title": "Cavalcade"
+},
+{
+"year": 1934,
+"title": "It Happened One Night"
+},
+{
+"year": 1935,
+"title": "Mutiny on the Bounty"
+},
+{
+"year": 1936,
+"title": "The Great Ziegfeld"
+},
+{
+"year": 1937,
+"title": "The Life of Emile Zola"
+},
+{
+"year": 1938,
+"title": "You Can't Take It with You"
+},
+{
+"year": 1939,
+"title": "Gone with the Wind"
+},
+{
+"year": 1940,
+"title": "Rebecca"
+},
+{
+"year": 1941,
+"title": "How Green Was My Valley"
+},
+{
+"year": 1942,
+"title": "Mrs. Miniver"
+},
+{
+"year": 1942,
+"title": "Casablanca"
+},
+{
+"year": 1944,
+"title": "Going My Way"
+},
+{
+"year": 1945,
+"title": "The Lost Weekend"
+},
+{
+"year": 1946,
+"title": "The Best Years of Our Lives"
+},
+{
+"year": 1947,
+"title": "Gentleman's Agreement"
+},
+{
+"year": 1948,
+"title": "Hamlet"
+},
+{
+"year": 1949,
+"title": "All the King's Men"
+},
+{
+"year": 1950,
+"title": "All About Eve"
+},
+{
+"year": 1951,
+"title": "An American in Paris"
+},
+{
+"year": 1952,
+"title": "The Greatest Show on Earth"
+},
+{
+"year": 1953,
+"title": "From Here to Eternity"
+},
+{
+"year": 1954,
+"title": "On the Waterfront"
+},
+{
+"year": 1955,
+"title": "Marty"
+},
+{
+"year": 1956,
+"title": "Around the World in 80 Days"
+},
+{
+"year": 1957,
+"title": "The Bridge on the River Kwai"
+},
+{
+"year": 1958,
+"title": "Gigi"
+},
+{
+"year": 1959,
+"title": "Ben-Hur"
+},
+{
+"year": 1960,
+"title": "The Apartment"
+},
+{
+"year": 1961,
+"title": "West Side Story"
+},
+{
+"year": 1962,
+"title": "Lawrence of Arabia"
+},
+{
+"year": 1963,
+"title": "Tom Jones"
+},
+{
+"year": 1964,
+"title": "My Fair Lady"
+},
+{
+"year": 1965,
+"title": "The Sound of Music"
+},
+{
+"year": 1966,
+"title": "A Man for All Seasons"
+},
+{
+"year": 1967,
+"title": "In the Heat of the Night"
+},
+{
+"year": 1968,
+"title": "Oliver!"
+},
+{
+"year": 1969,
+"title": "Midnight Cowboy"
+},
+{
+"year": 1970,
+"title": "Patton"
+},
+{
+"year": 1971,
+"title": "The French Connection"
+},
+{
+"year": 1972,
+"title": "The Godfather"
+},
+{
+"year": 1973,
+"title": "The Sting"
+},
+{
+"year": 1974,
+"title": "The Godfather Part II"
+},
+{
+"year": 1975,
+"title": "One Flew Over the Cuckoo's Nest"
+},
+{
+"year": 1976,
+"title": "Rocky"
+},
+{
+"year": 1977,
+"title": "Annie Hall"
+},
+{
+"year": 1978,
+"title": "The Deer Hunter"
+},
+{
+"year": 1979,
+"title": "Kramer vs. Kramer"
+},
+{
+"year": 1980,
+"title": "Ordinary People"
+},
+{
+"year": 1981,
+"title": "Chariots of Fire"
+},
+{
+"year": 1982,
+"title": "Gandhi"
+},
+{
+"year": 1983,
+"title": "Terms of Endearment"
+},
+{
+"year": 1984,
+"title": "Amadeus"
+},
+{
+"year": 1985,
+"title": "Out of Africa"
+},
+{
+"year": 1986,
+"title": "Platoon"
+},
+{
+"year": 1987,
+"title": "The Last Emperor"
+},
+{
+"year": 1988,
+"title": "Rain Man"
+},
+{
+"year": 1989,
+"title": "Driving Miss Daisy"
+},
+{
+"year": 1990,
+"title": "Dances with Wolves"
+},
+{
+"year": 1991,
+"title": "The Silence of the Lambs"
+},
+{
+"year": 1992,
+"title": "Unforgiven"
+},
+{
+"year": 1993,
+"title": "Schindler's List"
+},
+{
+"year": 1994,
+"title": "Forrest Gump"
+},
+{
+"year": 1995,
+"title": "Braveheart"
+},
+{
+"year": 1996,
+"title": "The English Patient"
+},
+{
+"year": 1997,
+"title": "Titanic"
+},
+{
+"year": 1998,
+"title": "Shakespeare in Love"
+},
+{
+"year": 1999,
+"title": "American Beauty"
+},
+{
+"year": 2000,
+"title": "Gladiator"
+},
+{
+"year": 2001,
+"title": "A Beautiful Mind"
+},
+{
+"year": 2002,
+"title": "Chicago"
+},
+{
+"year": 2003,
+"title": "The Lord of the Rings: The Return of the King"
+},
+{
+"year": 2004,
+"title": "Million Dollar Baby"
+},
+{
+"year": 2005,
+"title": "Crash"
+},
+{
+"year": 2006,
+"title": "The Departed"
+},
+{
+"year": 2007,
+"title": "No Country for Old Men"
+},
+{
+"year": 2008,
+"title": "Slumdog Millionaire"
+},
+{
+"year": 2009,
+"title": "The Hurt Locker"
+},
+{
+"year": 2010,
+"title": "The King's Speech"
+},
+{
+"year": 2011,
+"title": "The Artist"
+},
+{
+"year": 2012,
+"title": "Argo"
+},
+{
+"year": 2013,
+"title": "12 Years a Slave"
+},
+{
+"year": 2014,
+"title": "Birdman"
+},
+{
+"year": 2015,
+"title": "Spotlight"
+},
+{
+"year": 2016,
+"title": "Moonlight"
+},
+{
+"year": 2017,
+"title": "The Shape of Water"
+},
+{
+"year": 2018,
+"title": "Green Book"
+},
+{
+"year": 2019,
+"title": "Parasite"
+},
+{
+"year": 2020,
+"title": "Nomadland"
+},
+{
+"year": 2021,
+"title": "CODA"
+},
+{
+"year": 2022,
+"title": "Everything Everywhere All at Once"
+},
+{
+"year": 2023,
+"title": "Oppenheimer"
+},
+{
+"year": 2024,
+"title": "Anora"
+}
+]

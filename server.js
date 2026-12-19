@@ -2917,6 +2917,8 @@ function emptyUserState() {
     seriesSeen: {},
     // "Notify me when it lands on Khouch" list (lib/notify-me.js).
     notifyMe: [],
+    // Adults this profile last picked in Ask's "watching with": { ids, at } (Home's "For you two").
+    watchWith: null,
     // Teams / keywords this profile follows for match alerts (lib/match-alerts.js).
     matchFollows: [],
     matchFollowsV: 2,
@@ -2931,6 +2933,11 @@ function emptyUserState() {
     seriesDone: {},
     historyPaused: false,
   };
+}
+function normalizeWatchWith(v) {
+  if (!v || typeof v !== "object" || !Array.isArray(v.ids)) return null;
+  const ids = v.ids.filter((x) => typeof x === "string" && x.length <= 64).slice(0, 4);
+  return ids.length ? { ids, at: Number(v.at) || 0 } : null;
 }
 function normalizeSeriesSeen(v) {
   const out = {};
@@ -2968,6 +2975,7 @@ function normalizeUserState(d) {
     audioLangPrefs: audioTracksLib.normalizeAudioLangPrefs(d?.audioLangPrefs) || e.audioLangPrefs,
     seriesSeen: normalizeSeriesSeen(d?.seriesSeen),
     notifyMe: notifyMeLib.normalizeList(d?.notifyMe),
+    watchWith: normalizeWatchWith(d?.watchWith),
     // matchFollowsV 2: "football" meant soccer before the sports hub split Soccer / Football.
     matchFollows: matchLib.normalizeFollows(d?.matchFollowsV === 2 ? d?.matchFollows : matchLib.migrateFollowSports(d?.matchFollows)),
     matchFollowsV: 2,
@@ -8112,6 +8120,8 @@ app.post("/api/admin/backfill-release-dates", (req, res) => {
   res.json({ ok: true, started: true });
 });
 
+// Filled by lib/discover-routes.js: Home's "For you two" and curated-list rails.
+const discoverHooks = {};
 app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
   // No browser cache — the response varies per profile + per filter
   // change + per server-side rule update (e.g. title-language guard).
@@ -8532,6 +8542,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
           const s = raw ? (variantHidden.resolve(raw) || raw) : null;
           if (!s || seenNow.has(s.id)) return null;
           seenNow.add(s.id);
+          if (isLowQuality(s)) return null;
           const tile = tileFor(s, null);
           if (!tile || isKidBlocked(tile)) return null;
           tile.pickReason = "You asked to be notified";
@@ -8677,6 +8688,15 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
       }
     } catch (e) { console.warn(`[home] weekly rails: ${e.message}`); }
   }
+  // For you two (docs/HOME_RAILS.md): evening, or with a partner this profile picked in Ask.
+  // It takes Tonight's pick's place.
+  let forTwoShown = false;
+  if (weekly) {
+    try {
+      const two = discoverHooks.forYouTwoRail?.(req, mode);
+      if (two) { rails.push(two); forTwoShown = true; }
+    } catch (e) { console.warn(`[home] for you two: ${e.message}`); }
+  }
 
   // For You — AI taste picks from the nightly rebuildTasteProfiles()
   // job (absent until the job has run, i.e. whenever AI is off
@@ -8732,7 +8752,7 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
         // "Tonight's pick" — the 3 best-fitting picks as their own
         // short rail, so "just give me something" is one glance away
         // on every client (phone, TV, web) with no client change.
-        if (fyTiles.length >= 8 && mode !== "live") {
+        if (fyTiles.length >= 8 && mode !== "live" && !forTwoShown) {
           const top = fyTiles.splice(0, 3);
           rails.push({
             title: "Tonight's pick",
@@ -9406,6 +9426,14 @@ app.get("/api/home/:mode(live|movie|series|disk)", (req, res) => {
     rails.push(...front, ...rest);
   }
   if (gemsRail) rails.splice(gemsSlot, 0, gemsRail);
+  // One curated list (Best Picture winners, top rated) about one day in three; the
+  // rest live behind Browse > Lists (docs/HOME_RAILS.md).
+  if (weekly) {
+    try {
+      const list = discoverHooks.curatedRail?.(req, mode);
+      if (list) rails.splice(Math.min(gemsSlot + (gemsRail ? 1 : 0), rails.length), 0, list);
+    } catch (e) { console.warn(`[home] curated list: ${e.message}`); }
+  }
 
   // Per-category rails. Order: categories the profile actually plays
   // from first (by play count), then the rest in a seeded soft shuffle
@@ -12852,7 +12880,9 @@ function catalogLookupFor(actx) {
     // A panel title matched to the other TMDB kind (tmdb_kind) shares the id space only by accident.
     const want = kind === "tv" ? "series" : "movie";
     const members = (ixs[mode]?.byTmdb?.get(tmdbId) || [])
-      .filter((m) => (tmdbCache[`${mode}:${m.id}`]?.tmdb_kind || mode) === want);
+      .filter((m) => (tmdbCache[`${mode}:${m.id}`]?.tmdb_kind || mode) === want)
+      // A camera copy is not "now on Khouch": keep waiting for a real one.
+      .filter((m) => !(m.tags || []).includes("cam") && !isLowQuality(m));
     if (!members.length) return null;
     const s = members.find((m) => !m.isAlt) || members[0];
     return { mode, id: s.id };
@@ -15194,9 +15224,10 @@ function scoreArrivals(profile, mode, gate) {
     if (!fit.reason) continue;
     seenTmdb.add(t.tmdb_id);
     // A little weight for quality and for being newer.
-    out.push({ s, tmdbId: t.tmdb_id, reason: fit.reason, score: fit.score + (t.rating || 0) / 10 + (at - cutoff) / (NEW_FOR_YOU_DAYS * 86400e3) / 2 });
+    out.push({ s, tmdbId: t.tmdb_id, reason: fit.reason, anchors: fit.anchors, score: fit.score + (t.rating || 0) / 10 + (at - cutoff) / (NEW_FOR_YOU_DAYS * 86400e3) / 2 });
   }
-  return out.sort((a, b) => b.score - a.score).slice(0, 150);
+  // Rotate which liked title each reason names (one anchor per pick, not the same one every time).
+  return weeklyLib.spreadAnchors(out.sort((a, b) => b.score - a.score).slice(0, 150));
 }
 
 // Everything anyone on this account has opened (for Hidden gems).
@@ -17684,6 +17715,7 @@ require("./lib/discover-routes")(app, {
   trailerAllowKey, scheduleUserStateSave, makeJsonSaver, DATA_DIR, TMDB_IMG_BASE, searchIsDescriptive,
   householdProfiles, watchOptions, watchViewer, viewing, viewingContext, notePendingListAdd, dropPendingListAdd,
   pinLocked: (p) => isAdultProfile(p) && pinProfilesOf(p?.ownerUserId).length > 0,
+  hooks: discoverHooks,
 });
 
 // Rebuild the AI editorial rails on demand (same as the weekly cron).
