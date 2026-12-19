@@ -138,7 +138,7 @@ async function kbShowList(body, index, id, mode, hide) {
   const back = xEl("button", "x-mini", "‹ Lists");
   back.type = "button";
   back.onclick = () => kbOpenLists(m);
-  const head = xEl("div", "ps-actions");
+  const head = xEl("div", "ps-actions kb-head");
   head.append(back, xEl("strong", "wk-title", l.title));
   body.append(head);
   if (l.modes.length > 1) body.append(kbModeChips(l.modes, m, (x) => kbShowList(body, index, id, x, hide)));

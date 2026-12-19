@@ -4460,3 +4460,5 @@ button.sp-row:hover { background: var(--bg-3); border-color: var(--line); }
 .rail-seg-btn[aria-pressed="true"] { background: var(--accent); color: #1b1712; }
 .browse-entries { padding-top: 0; }
 .kb-group { font-family: var(--font-display); font-weight: 400; font-size: 18px; letter-spacing: 0.02em; margin: 16px 0 2px; color: var(--fg); }
+.kb-head { display: flex; align-items: center; gap: 12px; }
+.x-body .guide-quick { padding-left: 0; padding-right: 0; }

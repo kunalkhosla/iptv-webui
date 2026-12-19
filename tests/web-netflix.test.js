@@ -218,6 +218,15 @@ test("calmRails: dedupes New for you, drops Tonight's pick and For You, caps the
   assert.deepEqual(cov.map((x) => x.title), ["W"]);
 });
 
+test("calmRails: Trending now takes the first themed slot after shelves, country shelves are not themed", () => {
+  const r = (category_id, title, ids) => ({ category_id, title, items: ids.map((id) => ({ id })) });
+  const out = NF.calmRails([
+    r("__rail-trending", "Trending now", [1]), r("__rail-top10", "Top 10", [2]), r("__rail-shelf-a", "Shelf A", [3]),
+    r("__rail-geo-ko-thriller-all", "Korean thrillers", [4]), r("__rail-surround", "Surround", [5]),
+  ]);
+  assert.deepEqual(out.map((x) => x.title), ["Trending now", "Shelf A", "Korean thrillers"]);
+});
+
 test("seriesNextUp: newest watched wins, finished moves on across seasons, no history starts at the first", () => {
   const ep = (id, n) => ({ id: String(id), episode_num: n });
   const eps = { 1: [ep(11, 1), ep(12, 2)], 2: [ep(21, 1), ep(22, 2)] };
