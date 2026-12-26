@@ -214,6 +214,7 @@ build is slow on a large panel.
 | `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`; `AI_MODEL`, `AI_ASSISTANT_MODEL` | AI features, via the Claude Code CLI on a subscription or the API ([AI backend](docs/AI_BACKEND.md)) |
 | `OPENSUBTITLES_API_KEY`, `OPENSUBTITLES_USER`, `OPENSUBTITLES_PASS` | Subtitles |
 | `HA_URL`, `HA_TOKEN`, `HA_NOTIFY_SERVICE`, `HA_NOTIFY_PROFILES` | Home Assistant pushes (reminders, match alerts, Notify me) |
+| `HA_NOW_PLAYING` | `"<device name or id>=<entity slug>,..."`: push what a TV plays to HA as `media_player.<slug>` ([REMOTE](docs/REMOTE.md)); off when unset |
 | `CAMERA_ALLOWLIST`, `CAMERA_TRIGGERS`, `CAMERA_RTSP`, `CAMERA_RTSP_HD`, `CAMERA_COOLDOWN_S`, `CAMERA_POPUP_S`, `CAMERA_MAX_STREAMS`, `CAMERA_POLL_MS`, `CAMERA_TZ` | Cameras ([CAMERAS](docs/CAMERAS.md)); off unless allowlist, `HA_URL` and `HA_TOKEN` are set. `CAMERA_RTSP*` carry credentials: keep them in `.env` only |
 | `WEEKLY_PICKS_DAY`, `WEEKLY_PICKS_TIME` | When the weekly picks are due (Friday 17:00) |
 | `HOME_TZ`, `HOME_COUNTRY`, `HOLIDAY_SETS` | Viewing context for recommendations (neutral defaults, `global` holidays) |

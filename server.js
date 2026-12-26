@@ -20364,6 +20364,47 @@ async function remoteAllowed(profile, ref, actx) {
   } catch { return false; }
 }
 
+// What a mapped TV plays, for a Home Assistant media card (lib/ha-now-playing.js).
+// Cache-only lookups: never a provider call.
+function haNowDescribe(p) {
+  const ix = getIndexesFor(ownerAccount);
+  const tm = (k) => tmdbCache[k]?.poster_path;
+  const poster = (k) => (tm(k) ? `${TMDB_IMG_BASE}/w500${tm(k)}` : null);
+  if (p.mode === "live") {
+    const s = ix.live.byId.get(parseInt(p.id, 10));
+    const channel = s ? liveChannelLabel(s.name) : p.title;
+    const now = Date.now();
+    const prog = s?.epg_channel_id && (epgIndex.get(s.epg_channel_id) || []).find((g) => g.start <= now && now < g.stop);
+    return { title: prog?.title || channel, channel, artist: prog ? channel : undefined };
+  }
+  if (p.mode === "movie") return { title: p.title || ix.movie.byId.get(Number(p.id))?.name, picture: poster(`movie:${p.id}`) };
+  if (p.mode === "series" && p.seriesId) {
+    const series = ix.series.byId.get(Number(p.seriesId))?.name;
+    let season = null, episode = null;
+    const info = cache.get(xtreamKey(ownerAccount, MODES.series.info, { series_id: p.seriesId }))?.v;
+    for (const eps of Object.values(info?.episodes || {})) {
+      const e = Array.isArray(eps) && eps.find((x) => String(x.id) === String(p.id));
+      if (e) { season = Number(e.season) || null; episode = Number(e.episode_num) || null; break; }
+    }
+    const se = season != null && episode != null ? `S${season}:E${episode}` : null;
+    return {
+      title: p.title || series, series, season, episode,
+      artist: [se, series].filter(Boolean).join(" \u00b7 ") || undefined,
+      picture: poster(`series:${p.seriesId}`),
+    };
+  }
+  return { title: p.title };
+}
+const haNow = require("./lib/ha-now-playing").createHaNowPlaying({
+  base: process.env.HA_URL, token: process.env.HA_TOKEN, map: process.env.HA_NOW_PLAYING,
+  describe: (p) => { try { return haNowDescribe(p); } catch { return { title: p.title }; } },
+});
+if (haNow.enabled) {
+  console.log(`[ha-now-playing] on for ${haNow.maps.length} device(s)`);
+  haNow.reset();
+  setInterval(() => haNow.tick(remote.allTvViews()), 10_000).unref();
+}
+
 const remoteJson = express.json({ limit: "4kb" });
 // The full unlock check (a changed PIN revokes), for the token the device last sent.
 const remoteUnlocked = (d, p) => !!unlockFor({ headers: { cookie: `${UNLOCK_COOKIE}=${d.unlockToken}` } }, p);
@@ -20391,6 +20432,7 @@ app.post("/api/remote/sync", remoteJson, async (req, res, next) => {
     // Parental PIN: has this device entered it for the profile it is on?
     // The token, not a flag: a later "lock" must take effect at once.
     d.unlockToken = req.parentUnlocked ? cookieValue(req, UNLOCK_COOKIE) : null;
+    haNow.observe(remote.view(d));
     const commands = await remote.waitCommands(d, req.body.wait ? remoteLib.HOLD_MS : 0, (gone) => res.on("close", gone));
     if (!res.writableEnded && !res.destroyed) res.json({ commands });
   } catch (e) { next(e); }
@@ -20398,6 +20440,8 @@ app.post("/api/remote/sync", remoteJson, async (req, res, next) => {
 
 app.post("/api/remote/bye", remoteJson, (req, res) => {
   remote.bye(req.user.id, String(req.body?.deviceId || ""));
+  const gone = remote.get(req.user.id, String(req.body?.deviceId || ""));
+  if (gone) haNow.observe(remote.view(gone));
   res.json({ ok: true });
 });
 

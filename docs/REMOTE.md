@@ -59,3 +59,25 @@ before the switch and restored when the player closes (also after an app restart
 with input blocked until it is.
 
 Clients show the continue-here offer once per app session per title.
+
+## Home Assistant media card (optional)
+
+`lib/ha-now-playing.js` pushes what a TV plays to Home Assistant, so a media
+card or a `universal` media player can show poster, title, position and
+paused / playing. Off unless `HA_URL`, `HA_TOKEN` and `HA_NOW_PLAYING` are set:
+
+    HA_NOW_PLAYING="<device name or id>=<entity slug>,..."
+
+Each mapped device becomes `media_player.<slug>` (`POST /api/states/...`):
+`playing` / `paused` with `media_title`, `media_artist` (`S2:E5 · Series`, or the
+channel for Live), season / episode / channel, `media_duration`, `media_position`
++ `media_position_updated_at`, and `entity_picture` (public TMDB poster, omitted
+when unknown); `idle` with no attributes otherwise. Metadata comes from caches
+only, never a provider call.
+
+- Pushed when the title, paused state or poster changes, on a seek (position off
+  by more than 5 s), and every 60 s while playing (so it returns after an HA
+  restart). Cleared on stop, bye, a silent device, and at server start.
+- Fire and forget (3 s timeout). HA being down never affects playback; one log
+  line per outage, retried every 30 s.
+- A device is matched by `deviceId` or by name (case-insensitive).
