@@ -156,3 +156,15 @@ test("HA down or erroring: swallowed, one log line, retried after the backoff", 
   dead.reset();
   await settle();
 });
+
+test("sparse position reports are not mistaken for seeks", async () => {
+  const s = await setup();
+  const rep = (at, pos) => dev(play({ positionMs: pos + 15_000, reportedMs: pos, reportedAt: at })); // view caps extrapolation
+  s.m.tick([dev(play({ positionMs: 10_000, reportedMs: 10_000, reportedAt: 1_000_000 }))]);
+  for (let i = 1; i <= 8; i++) { s.adv(10_000); s.m.tick([rep(1_000_000, 10_000)]); }
+  s.m.tick([dev(play({ positionMs: 100_000, reportedMs: 100_000, reportedAt: 1_090_000 }))]);
+  await settle();
+  assert.strictEqual(s.ha.posts.length, 2);
+  assert.strictEqual(s.ha.posts[0].body.attributes.media_position_updated_at, new Date(1_000_000).toISOString());
+  s.close();
+});

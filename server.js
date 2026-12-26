@@ -20432,7 +20432,7 @@ app.post("/api/remote/sync", remoteJson, async (req, res, next) => {
     // Parental PIN: has this device entered it for the profile it is on?
     // The token, not a flag: a later "lock" must take effect at once.
     d.unlockToken = req.parentUnlocked ? cookieValue(req, UNLOCK_COOKIE) : null;
-    haNow.observe(remote.view(d));
+    haNow.tick(remote.allTvViews()); // all devices: a same-named phone must not flap it
     const commands = await remote.waitCommands(d, req.body.wait ? remoteLib.HOLD_MS : 0, (gone) => res.on("close", gone));
     if (!res.writableEnded && !res.destroyed) res.json({ commands });
   } catch (e) { next(e); }
@@ -20440,8 +20440,7 @@ app.post("/api/remote/sync", remoteJson, async (req, res, next) => {
 
 app.post("/api/remote/bye", remoteJson, (req, res) => {
   remote.bye(req.user.id, String(req.body?.deviceId || ""));
-  const gone = remote.get(req.user.id, String(req.body?.deviceId || ""));
-  if (gone) haNow.observe(remote.view(gone));
+  haNow.tick(remote.allTvViews());
   res.json({ ok: true });
 });
 
